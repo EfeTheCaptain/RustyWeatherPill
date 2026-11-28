@@ -403,7 +403,7 @@ impl Dialog {
         let mut font_family = self.host().cfg().font_family.clone();
         let font_sel = controls::combo_sel(self.item(ID_FONT));
         if font_sel >= 0 {
-            let family = combo_text(self.item(ID_FONT), font_sel as u32);
+            let family = controls::combo_item_text(self.item(ID_FONT), font_sel as u32);
             if !family.is_empty() {
                 font_family = family;
             }
@@ -664,20 +664,4 @@ impl WindowHandler for Dialog {
 
 fn ctl_color_of(argb: u32) -> windows::Win32::Foundation::COLORREF {
     controls::colorref(argb)
-}
-
-fn combo_text(h: HWND, idx: u32) -> String {
-    unsafe {
-        use windows::Win32::UI::WindowsAndMessaging::{CB_GETLBTEXT, CB_GETLBTEXTLEN, SendMessageW};
-        let len = SendMessageW(h, CB_GETLBTEXTLEN, Some(WPARAM(idx as usize)), None).0;
-        if len <= 0 {
-            return String::new();
-        }
-        let mut buf = vec![0u16; len as usize + 1];
-        let n = SendMessageW(h, CB_GETLBTEXT, Some(WPARAM(idx as usize)), Some(LPARAM(buf.as_mut_ptr() as isize))).0;
-        if n <= 0 {
-            return String::new();
-        }
-        String::from_utf16_lossy(&buf[..n as usize])
-    }
 }

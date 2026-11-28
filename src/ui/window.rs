@@ -1,6 +1,6 @@
 //! Window-class plumbing: a wndproc trampoline that routes to a boxed handler via GWLP_USERDATA.
 
-use windows::core::{w, PCWSTR};
+use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -78,6 +78,3 @@ pub fn create<H: WindowHandler>(
         )
     }
 }
-
-#[allow(unused)]
-pub const HIDDEN_CLASS: PCWSTR = w!("PrayerTrayHidden");

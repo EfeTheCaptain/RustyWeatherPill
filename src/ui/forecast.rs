@@ -445,9 +445,9 @@ impl WindowHandler for Forecast {
                     let _ = unsafe { GetCursorPos(&mut pt) };
                     let _ = unsafe { ScreenToClient(hwnd, &mut pt) };
                     let cursor = if self.in_grip(pt.x as f32, pt.y as f32) {
-                        unsafe { LoadCursorW(None, IDC_SIZENWSE).unwrap() }
+                        unsafe { LoadCursorW(None, IDC_SIZENWSE).unwrap_or_default() }
                     } else {
-                        unsafe { LoadCursorW(None, IDC_ARROW).unwrap() }
+                        unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() }
                     };
                     unsafe { SetCursor(Some(cursor)) };
                     Some(LRESULT(0))
