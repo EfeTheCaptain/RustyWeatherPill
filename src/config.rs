@@ -39,6 +39,10 @@ pub struct Settings {
     pub theme: String,
     /// Settings dialog size: Small | Medium | Large (does not affect the taskbar pill).
     pub ui_size: String,
+    /// Whether the taskbar pill is visible.
+    pub show_pill: bool,
+    /// Language: Auto | English | Turkish (Auto follows the Windows UI language).
+    pub language: String,
     pub monitor_device_name: Option<String>,
     pub graph_w: i32,
     pub graph_h: i32,
@@ -56,6 +60,8 @@ impl Default for Settings {
             font_scale_pct: 100,
             theme: "Auto".into(),
             ui_size: "Medium".into(),
+            show_pill: true,
+            language: "Auto".into(),
             monitor_device_name: None,
             graph_w: 0,
             graph_h: 0,
@@ -92,6 +98,9 @@ impl Settings {
         self.offset_y = self.offset_y.clamp(-1000, 1000);
         if !matches!(self.ui_size.as_str(), "Small" | "Medium" | "Large") {
             self.ui_size = "Medium".into();
+        }
+        if !matches!(self.language.as_str(), "Auto" | "English" | "Turkish") {
+            self.language = "Auto".into();
         }
         if self.widget_anchor.eq_ignore_ascii_case("Left") {
             self.widget_anchor = "Left".into();
@@ -164,5 +173,35 @@ mod tests {
         assert_eq!(s.widget_anchor, "Right");
         assert_eq!(s.widget_offset, 120);
         assert_eq!(s.ui_size, "Medium");
+        // A settings.json without a `show_pill` key loads as the default (true).
+        assert_eq!(s.show_pill, true);
+        // A settings.json without a `language` key loads as the default.
+        assert_eq!(s.language, "Auto");
+    }
+
+    #[test]
+    fn show_pill_round_trip_and_default() {
+        // An explicit `false` deserializes to false.
+        let false_s: Settings = serde_json::from_str(r#"{"show_pill":false}"#).unwrap();
+        assert_eq!(false_s.show_pill, false);
+        // An explicit `true` deserializes to true.
+        let true_s: Settings = serde_json::from_str(r#"{"show_pill":true}"#).unwrap();
+        assert_eq!(true_s.show_pill, true);
+        // No key at all yields the default (true).
+        let missing_s: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing_s.show_pill, true);
+    }
+
+    #[test]
+    fn language_bad_values_sanitize_to_auto() {
+        for bad in ["klingon", "", "turkish"] {
+            let mut s: Settings = serde_json::from_str(&format!(r#"{{"language":"{}"}}"#, bad)).unwrap();
+            s.sanitize();
+            assert_eq!(s.language, "Auto", "bad value {bad:?} must fall back to Auto");
+        }
+        // A valid value survives unchanged.
+        let mut s: Settings = serde_json::from_str(r#"{"language":"Turkish"}"#).unwrap();
+        s.sanitize();
+        assert_eq!(s.language, "Turkish");
     }
 }

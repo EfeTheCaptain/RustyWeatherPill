@@ -3,6 +3,7 @@
 //! the host, Cancel reverts to the opening snapshot.
 
 use crate::config::Settings;
+use crate::lang;
 use crate::native::displays;
 use crate::ui::controls::{self, ButtonKind};
 use crate::ui::theme;
@@ -51,7 +52,7 @@ const OFFSET_W: i32 = 80;
 const BTN_W: i32 = 128;
 const BTN_H: i32 = 36;
 const CLIENT_W: i32 = 585;
-const CLIENT_H: i32 = 770;
+const CLIENT_H: i32 = 872;
 
 const ID_SAVE: i32 = 1001;
 const ID_CANCEL: i32 = 1002;
@@ -64,6 +65,8 @@ const ID_GRAPH: i32 = 1009;
 const ID_UI_SMALL: i32 = 1011;
 const ID_UI_MEDIUM: i32 = 1012;
 const ID_UI_LARGE: i32 = 1013;
+const ID_LANGUAGE: i32 = 1014;
+const ID_SHOW_PILL: i32 = 1015;
 
 const GRAPH_SCALES: [f32; 7] = [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
 const UI_SIZES: [&str; 3] = ["Small", "Medium", "Large"];
@@ -82,6 +85,7 @@ struct Dialog {
     section_headers: [RECT; 3],
     fonts: Vec<String>,
     ui_size_sel: usize,
+    show_pill_sel: bool,
 }
 
 /// Modal settings dialog on the current thread (nested message loop).
@@ -112,6 +116,7 @@ pub fn run(host: &mut dyn SettingsHost) -> SettingsResult {
         section_headers: [RECT::default(); 3],
         fonts: controls::font_families(),
         ui_size_sel: 1,
+        show_pill_sel: false,
     });
 
     let hwnd = window::create(
@@ -279,7 +284,7 @@ impl Dialog {
         y += self.s(SECTION_H);
         let card_top = y + self.s(header_gap);
         y = card_top + inner_top_pad;
-        self.lbl("City", inner_left, y, LABEL_W, false);
+        self.lbl(lang::texts().lbl_city, inner_left, y, LABEL_W, false);
         let city_x = inner_right - CTRL_W;
         self.edit_at(ID_CITY, "", city_x, y, CTRL_W);
         let card_bottom = y + CTRL_H + bottom_pad;
@@ -292,12 +297,12 @@ impl Dialog {
         let card_top = y + self.s(header_gap);
         y = card_top + inner_top_pad;
         // Horizontal offset row
-        self.lbl("Horizontal offset", inner_left, y, LABEL_W, false);
+        self.lbl(lang::texts().lbl_offset_x, inner_left, y, LABEL_W, false);
         let off_x_x = inner_right - OFFSET_W;
         self.edit_at(ID_OFFSET_X, "", off_x_x, y, OFFSET_W);
         y += ROW_H;
         // Vertical offset row
-        self.lbl("Vertical offset", inner_left, y, LABEL_W, false);
+        self.lbl(lang::texts().lbl_offset_y, inner_left, y, LABEL_W, false);
         let off_y_x = inner_right - OFFSET_W;
         self.edit_at(ID_OFFSET_Y, "", off_y_x, y, OFFSET_W);
         let card_bottom = y + CTRL_H + bottom_pad;
@@ -309,7 +314,7 @@ impl Dialog {
         y += self.s(SECTION_H);
         let card_top = y + self.s(header_gap);
         y = card_top + inner_top_pad;
-        self.lbl("Font family", inner_left, y, LABEL_W, false);
+        self.lbl(lang::texts().lbl_font_family, inner_left, y, LABEL_W, false);
         let font_x = inner_right - CTRL_W;
         let fonts = self.combo_at(ID_FONT, font_x, y, CTRL_W);
         for f in self.fonts.clone() {
@@ -318,12 +323,12 @@ impl Dialog {
         controls::combo_set_dropped_width(fonts, 600);
         y += ROW_H;
 
-        self.lbl("Font size (pt)", inner_left, y, LABEL_W, false);
+        self.lbl(lang::texts().lbl_font_size, inner_left, y, LABEL_W, false);
         let font_size_x = inner_right - TINY_W;
         self.edit_at(ID_FONT_SIZE, "", font_size_x, y, TINY_W);
         y += ROW_H;
 
-        self.lbl("Graph scale", inner_left, y, LABEL_W, false);
+        self.lbl(lang::texts().lbl_graph_scale, inner_left, y, LABEL_W, false);
         let graph_x = inner_right - SMALL_W;
         let graph = self.combo_at(ID_GRAPH, graph_x, y, SMALL_W);
         for g in GRAPH_SCALES {
@@ -332,12 +337,22 @@ impl Dialog {
         controls::combo_set_dropped_width(graph, 220);
         y += ROW_H;
 
-        self.lbl("Interface size", inner_left, y, LABEL_W, false);
+        self.lbl(lang::texts().lbl_ui_size, inner_left, y, LABEL_W, false);
         let bw = 88;
         let gap = 10;
-        self.btn_at(ID_UI_SMALL, "Small", CTRL_X, y, bw, 32);
-        self.btn_at(ID_UI_MEDIUM, "Medium", CTRL_X + bw + gap, y, bw, 32);
-        self.btn_at(ID_UI_LARGE, "Large", CTRL_X + 2 * (bw + gap), y, bw, 32);
+        self.btn_at(ID_UI_SMALL, lang::texts().small, CTRL_X, y, bw, 32);
+        self.btn_at(ID_UI_MEDIUM, lang::texts().medium, CTRL_X + bw + gap, y, bw, 32);
+        self.btn_at(ID_UI_LARGE, lang::texts().large, CTRL_X + 2 * (bw + gap), y, bw, 32);
+        y += ROW_H;
+        self.lbl(lang::texts().lbl_language, inner_left, y, LABEL_W, false);
+        let lang = self.combo_at(ID_LANGUAGE, inner_right - SMALL_W, y, SMALL_W);
+        controls::combo_add(lang, lang::texts().combo_auto);
+        controls::combo_add(lang, lang::texts().combo_english);
+        controls::combo_add(lang, lang::texts().combo_turkish);
+        controls::combo_set_dropped_width(lang, 220);
+        y += ROW_H;
+        // pill toggle: a single self-labelled toggle button (checkbox-style row)
+        self.btn_at(ID_SHOW_PILL, lang::texts().lbl_show_pill, CTRL_X, y, CTRL_W, 32);
         let card_bottom = y + 32 + bottom_pad;
         y = card_bottom + self.s(section_gap);
         self.section_cards[2] = RECT { left: card_left, top: card_top, right: card_right, bottom: card_bottom };
@@ -353,8 +368,8 @@ impl Dialog {
         y += ROW_H;
 
         // Actions share a baseline and sit flush to the lower-right edge.
-        self.btn_at(ID_CANCEL, "Cancel", CLIENT_W - M - 2 * BTN_W - 12, y - 2, BTN_W, BTN_H);
-        self.btn_at(ID_SAVE, "Save changes", CLIENT_W - M - BTN_W, y - 2, BTN_W, BTN_H);
+        self.btn_at(ID_CANCEL, lang::texts().cancel, CLIENT_W - M - 2 * BTN_W - 12, y - 2, BTN_W, BTN_H);
+        self.btn_at(ID_SAVE, lang::texts().save, CLIENT_W - M - BTN_W, y - 2, BTN_W, BTN_H);
     }
 
     fn load_values(&mut self) {
@@ -380,6 +395,12 @@ impl Dialog {
             .position(|s| s.eq_ignore_ascii_case(&cfg.ui_size))
             .unwrap_or(1);
         self.ui_size_sel = ui_i;
+        let lang_i = ["Auto", "English", "Turkish"]
+            .iter()
+            .position(|s| s.eq_ignore_ascii_case(&cfg.language))
+            .unwrap_or(0);
+        controls::combo_set(item(ID_LANGUAGE), lang_i as i32);
+        self.show_pill_sel = cfg.show_pill;
     }
 
     // --- commit ---
@@ -387,7 +408,7 @@ impl Dialog {
     fn save(&mut self) {
         let city = controls::get_text(self.item(ID_CITY)).trim().to_string();
         if city.is_empty() {
-            self.msg("City is required.", "WeatherPill", MB_ICONWARNING);
+            self.msg(lang::texts().city_required, "WeatherPill", MB_ICONWARNING);
             return;
         }
 
@@ -423,6 +444,15 @@ impl Dialog {
         }
         let ui_size = UI_SIZES[self.ui_size_sel].to_string();
 
+        let lang_sel = controls::combo_sel(self.item(ID_LANGUAGE));
+        let language = ["Auto", "English", "Turkish"]
+            .get(lang_sel.max(0) as usize)
+            .copied()
+            .unwrap_or("Auto")
+            .to_string();
+
+        let show_pill = self.show_pill_sel;
+
         // Also refresh the font family's textual fallback when the combo lists it oddly.
         let cfg = self.host().cfg();
         cfg.city = city;
@@ -431,8 +461,10 @@ impl Dialog {
         cfg.font_family = font_family;
         cfg.font_size = font_size;
         cfg.ui_size = ui_size;
+        cfg.language = language;
         cfg.graph_w = graph_w;
         cfg.graph_h = graph_h;
+        cfg.show_pill = show_pill;
         cfg.sanitize();
         self.host().cfg().clone().save();
         self.finish(SettingsResult::Ok);
@@ -530,7 +562,7 @@ impl WindowHandler for Dialog {
                     }
 
                     // Section headers: 11pt, uppercase, text_dim, drawn above each card.
-                    let section_names = ["LOCATION", "WIDGET POSITION", "APPEARANCE"];
+                    let section_names = [lang::texts().sec_location, lang::texts().sec_position, lang::texts().sec_appearance];
                     let old_header_font = SelectObject(hdc, self.header_font.into());
                     SetBkMode(hdc, TRANSPARENT);
                     SetTextColor(hdc, controls::colorref(theme::current().text_dim));
@@ -551,7 +583,7 @@ impl WindowHandler for Dialog {
                     SelectObject(hdc, old_header_font);
 
                     // Tip text: italic, wrapped, text_dim color.
-                    let tip_text = "Tip: Drag the pill to reposition it. Left-click opens the forecast.";
+                    let tip_text = lang::texts().tip;
                     let old_font = SelectObject(hdc, self.tip_font.into());
                     SetBkMode(hdc, TRANSPARENT);
                     SetTextColor(hdc, controls::colorref(theme::current().text_dim));
@@ -593,6 +625,12 @@ impl WindowHandler for Dialog {
                 let id = dis.CtlID as i32;
                 let kind = if id == ID_SAVE {
                     ButtonKind::Accent
+                } else if id == ID_SHOW_PILL {
+                    if self.show_pill_sel {
+                        ButtonKind::Accent
+                    } else {
+                        ButtonKind::Normal
+                    }
                 } else if id == ID_UI_SMALL || id == ID_UI_MEDIUM || id == ID_UI_LARGE {
                     let idx = match id {
                         ID_UI_SMALL => 0,
@@ -609,13 +647,17 @@ impl WindowHandler for Dialog {
                 };
                 let text = controls::get_text(dis.hwndItem);
                 let is_primary = id == ID_SAVE;
-                let is_selected = matches!(id, ID_UI_SMALL | ID_UI_MEDIUM | ID_UI_LARGE) && {
-                    let idx = match id {
-                        ID_UI_SMALL => 0,
-                        ID_UI_MEDIUM => 1,
-                        _ => 2,
-                    };
-                    idx == self.ui_size_sel
+                let is_selected = if id == ID_SHOW_PILL {
+                    self.show_pill_sel
+                } else {
+                    matches!(id, ID_UI_SMALL | ID_UI_MEDIUM | ID_UI_LARGE) && {
+                        let idx = match id {
+                            ID_UI_SMALL => 0,
+                            ID_UI_MEDIUM => 1,
+                            _ => 2,
+                        };
+                        idx == self.ui_size_sel
+                    }
                 };
                 controls::draw_button(dis, &text, self.font, kind, false, is_primary, is_selected);
                 Some(LRESULT(1))
@@ -647,6 +689,12 @@ impl WindowHandler for Dialog {
                             unsafe {
                                 let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(self.item(i)), None, false);
                             }
+                        }
+                    }
+                    ID_SHOW_PILL => {
+                        self.show_pill_sel = !self.show_pill_sel;
+                        unsafe {
+                            let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(self.item(ID_SHOW_PILL)), None, false);
                         }
                     }
                     _ => {}

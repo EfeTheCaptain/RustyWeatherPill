@@ -4,6 +4,7 @@
 //! broadcast are only delivered to real top-level windows.
 
 use crate::config::Settings;
+use crate::lang;
 use crate::ui::forecast::{Forecast, WM_FORECAST_RESULT, WM_GRAPH_SIZE};
 use crate::ui::icon::{TrayIcon, WM_TRAY};
 use crate::ui::settings::{self, SettingsHost, SettingsResult};
@@ -11,15 +12,15 @@ use crate::ui::theme;
 use crate::ui::weather_icons::{self, WeatherIcon};
 use crate::ui::widget::{Widget, WM_WIDGET_CLICK, WM_WIDGET_FULLSCREEN, WM_WIDGET_MENU, WM_WIDGET_MOVED};
 use crate::ui::window::{self, WindowHandler};
-use crate::weather::{Client, WeatherInfo, weather_description};
+use crate::weather::{Client, WeatherInfo};
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, DispatchMessageW, GetMessageW, GetCursorPos,
     KillTimer, PostMessageW, PostQuitMessage, RegisterWindowMessageW, SetForegroundWindow,
-    SetTimer, TranslateMessage, TrackPopupMenuEx, MENU_ITEM_FLAGS, MF_STRING,
+    SetTimer, TranslateMessage, TrackPopupMenuEx, MENU_ITEM_FLAGS, MF_CHECKED, MF_STRING,
     MSG, TPM_RIGHTBUTTON, TPM_VERTICAL, TPMPARAMS, WM_APP, WM_COMMAND,
-    WM_DESTROY, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WS_POPUP,
+    WM_DESTROY, WM_LBUTTONUP, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WS_POPUP,
 };
 use crate::native::displays;
 
@@ -48,6 +49,7 @@ const CMD_FORCE_UPDATE: usize = 1001;
 const CMD_SETTINGS: usize = 1002;
 const CMD_EXIT: usize = 1003;
 const CMD_CLEAR_CACHE: usize = 1004;
+const CMD_TOGGLE_PILL: usize = 1005;
 
 pub struct App {
     pub cfg: Settings,
@@ -75,6 +77,7 @@ impl App {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         }
         let cfg = Settings::load();
+        lang::set(lang::resolve(&cfg.language));
         theme::apply(&cfg.theme, &cfg.font_family, cfg.font_scale());
 
         let app = Box::new(Self {
@@ -83,7 +86,7 @@ impl App {
             widget: None,
             tray: None,
             client: std::sync::Arc::new(Client::new()),
-            text: "Loading...".into(),
+            text: lang::texts().loading.into(),
             code: -1,
             icon_kind: None,
             displayed_city: String::new(),
@@ -136,7 +139,16 @@ impl App {
 
     fn build_widget(&mut self) {
         self.widget = None; // drop the old window/hooks first
-        self.widget = Some(Widget::new(self.hwnd, &self.cfg));
+        if self.cfg.show_pill {
+            let text = self.text.clone();
+            let code = self.code;
+            let mut widget = Widget::new(self.hwnd, &self.cfg);
+            // Carry the current weather across a rebuild (pill toggled off/on) so it
+            // does not revert to "Loading..." until the next fetch. set_weather early-
+            // returns when text+code are unchanged, so a genuine loading state is kept.
+            widget.set_weather(&text, code);
+            self.widget = Some(widget);
+        }
     }
 
     /// Spawn a synchronous fetch on a worker thread; the result is posted back.
@@ -155,7 +167,7 @@ impl App {
             self.forecast = None;
         }
         let (gw, gh) = self.cfg.graph_size();
-        let desc = weather_description(self.code);
+        let desc = lang::weather_description(self.code);
         let f = Forecast::new(
             self.hwnd,
             self.widget.as_ref().map(|w| w.hwnd).unwrap_or_default(),
@@ -242,8 +254,10 @@ impl App {
             }
             self.retry_ms = next_retry_ms(delay);
         }
-        if info.ok() || self.text == "Loading..." || self.displayed_city != self.cfg.city {
-            self.text = info.text.clone();
+        if info.ok() || self.displayed_city.is_empty() || self.displayed_city != self.cfg.city {
+            // Display-only localisation: the stored/cached value stays the "Err" sentinel
+            // (WeatherInfo::ok compares against it); a translated value never enters the cache.
+            self.text = if info.ok() { info.text.clone() } else { lang::texts().err.into() };
             self.code = info.code;
             self.displayed_city = self.cfg.city.clone();
         }
@@ -275,8 +289,11 @@ impl App {
         if !info.ok() {
             return;
         }
-        let desc = weather_description(info.code);
-        let text = format!("{} {}°C, {}% precip", desc, info.temp_c, info.precip_pct);
+        let desc = lang::weather_description(info.code);
+        let text = match lang::active() {
+            lang::Lang::Tr => format!("{} {}°C, %{} yağış", desc, info.temp_c, info.precip_pct),
+            lang::Lang::En => format!("{} {}°C, {}% precip", desc, info.temp_c, info.precip_pct),
+        };
         if let Some(tray) = &mut self.tray {
             tray.set_tooltip(&text);
         }
@@ -307,10 +324,13 @@ impl App {
                 let wide = window::utf16z(text);
                 let _ = AppendMenuW(menu, flags, id, windows::core::PCWSTR(wide.as_ptr()));
             };
-            add(MF_STRING, CMD_FORCE_UPDATE, "Force Update");
-            add(MF_STRING, CMD_CLEAR_CACHE, "Clear Cache");
-            add(MF_STRING, CMD_SETTINGS, "Settings");
-            add(MF_STRING, CMD_EXIT, "Exit");
+            add(MF_STRING, CMD_FORCE_UPDATE, lang::texts().menu_force_update);
+            add(MF_STRING, CMD_CLEAR_CACHE, lang::texts().menu_clear_cache);
+            let show = self.cfg.show_pill;
+            let pill_flag = if show { MF_CHECKED } else { MF_STRING };
+            add(MF_STRING | pill_flag, CMD_TOGGLE_PILL, lang::texts().lbl_show_pill);
+            add(MF_STRING, CMD_SETTINGS, lang::texts().menu_settings);
+            add(MF_STRING, CMD_EXIT, lang::texts().menu_exit);
 
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
@@ -359,6 +379,21 @@ impl App {
             }
             CMD_SETTINGS => self.run_settings(),
             CMD_EXIT => self.exit(),
+            CMD_TOGGLE_PILL => {
+                self.cfg.show_pill = !self.cfg.show_pill;
+                if !self.cfg.show_pill {
+                    // The popup is anchored to the pill; its anchor is about to go away.
+                    if let Some(f) = &mut self.forecast {
+                        if f.alive() {
+                            f.close_graph();
+                        }
+                    }
+                    self.forecast = None;
+                }
+                self.cfg.sanitize();
+                self.cfg.save();
+                self.build_widget();
+            }
             _ => {}
         }
     }
@@ -381,7 +416,12 @@ impl App {
         let result = settings::run(self);
         if result == SettingsResult::Ok {
             let city_changed = self.cfg.city != orig.city;
+            let pill_changed = self.cfg.show_pill != orig.show_pill;
+            lang::set(lang::resolve(&self.cfg.language));
             self.apply_config();
+            if pill_changed {
+                self.build_widget();
+            }
             if city_changed {
                 self.fetch_weather(true);
             }
@@ -498,8 +538,12 @@ impl WindowHandler for App {
             WM_TRAY => {
                 // Classic NotifyIcon callback: lParam is the mouse message. The menu is a
                 // right-click action only — hover/moves (WM_MOUSEMOVE) must not open it.
+                // Left-click opens the forecast only when the pill is off (the pill's own
+                // left-click, widget.rs:660, fires only while the pill exists).
                 if lparam.0 as u32 == WM_RBUTTONUP as u32 {
                     self.show_menu();
+                } else if lparam.0 as u32 == WM_LBUTTONUP as u32 && !self.cfg.show_pill {
+                    self.toggle_forecast();
                 }
                 Some(LRESULT(0))
             }

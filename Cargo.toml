@@ -1,6 +1,6 @@
 [package]
 name = "rusty_weather_pill"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2021"
 description = "Weather in the Windows taskbar — Rust port of WeatherPill on the TaskbarPray shell foundation"
 license = "MIT"
@@ -32,6 +32,7 @@ features = [
     "Win32_Graphics_Gdi",
     "Win32_Graphics_GdiPlus",
     "Win32_Graphics_Dwm",
+    "Win32_Globalization",
     "Win32_Devices_Display",
     "Win32_Networking_WinHttp",
 ]

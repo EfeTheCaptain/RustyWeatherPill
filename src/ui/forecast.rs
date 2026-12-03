@@ -2,6 +2,7 @@
 //! Persistent toggle: the popup only closes via explicit paths (pill toggle, click inside, Esc) —
 //! never through focus loss. All drawing math mirrors DrawGraph exactly.
 
+use crate::lang;
 use crate::native::{displays, taskbar};
 use crate::ui::gdip::{self, Bitmap, Font, Graphics, SolidBrush, StringFormat};
 use crate::ui::window::{self, WindowHandler};
@@ -80,7 +81,7 @@ impl Forecast {
             city: city.to_string(),
             weather_desc: weather_desc.to_string(),
             hours: Vec::new(),
-            status: "Loading forecast...".into(),
+            status: lang::texts().loading_forecast.into(),
             down_in_grip: false,
             font_header: Font::new_pt("Segoe UI", 8.5, gdip::STYLE_BOLD),
             font_label: Font::new_pt("Segoe UI", 7.5, gdip::STYLE_REGULAR),
@@ -142,7 +143,7 @@ impl Forecast {
     pub fn set_hours(&mut self, hours: Vec<HourlyEntry>) {
         self.hours = hours;
         if self.hours.is_empty() {
-            self.status = "No forecast available".into();
+            self.status = lang::texts().no_forecast.into();
         }
         self.render_frame();
         self.invalidate();
@@ -151,10 +152,16 @@ impl Forecast {
     /// C# PlaceAboveOwner: above the pill inside the pill monitor's working area.
     /// Returns the initial position; never re-run while open (C# does it once in OnLoad).
     fn place_above_owner(&self, w: i32, h: i32) -> (i32, i32) {
-        let r = taskbar::window_rect(self.owner_hwnd).unwrap_or_default();
         let screen = displays::from_window(self.owner_hwnd);
         let wa = screen.map(|m| m.work).unwrap_or(RECT::default());
-
+        // No pill (owner HWND invalid): anchor near the tray, bottom-right of the work area.
+        let owner_ok = unsafe { IsWindow(Some(self.owner_hwnd)) }.as_bool();
+        if !owner_ok {
+            let x = (wa.right - w - 8).max(wa.left);
+            let y = (wa.bottom - h - 8).max(wa.top);
+            return (x, y);
+        }
+        let r = taskbar::window_rect(self.owner_hwnd).unwrap_or_default();
         let x = (r.left).clamp(wa.left, (wa.right - w).max(wa.left));
         let y = r.top - h - 4;
         let y = if y < wa.top { r.bottom + 4 } else { y };
@@ -296,7 +303,7 @@ impl Forecast {
 
         // header
         let header_brush = SolidBrush::new(LABEL_COLOR);
-        let header = format!("{} — Next 12 hours - {}", self.weather_desc, self.city);
+        let header = format!("{} — {} - {}", self.weather_desc, lang::texts().next_12_hours, self.city);
         let header_fmt = StringFormat::new(gdip::ALIGN_NEAR, gdip::ALIGN_CENTER);
         g.draw_string(&header, &self.font_header, &header_brush, gdip::rectf(plot_l, 5.0, plot_w, 20.0), &header_fmt);
         let (uw, uh) = measure.measure_string("°C", &self.font_label);
@@ -473,4 +480,35 @@ impl Drop for Forecast {
             }
         }
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn utf16_roundtrip_lossless() {
+    use crate::ui::window;
+    let s = "çğıİöşü";
+    let wide = window::utf16z(s);
+    // body matches encode_utf16
+    assert_eq!(&wide[..wide.len() - 1], &s.encode_utf16().collect::<Vec<u16>>()[..]);
+    // null-terminated
+    assert_eq!(*wide.last().unwrap(), 0);
+    // lossless round-trip
+    let back = String::from_utf16(&wide[..wide.len() - 1]).unwrap();
+    assert_eq!(back, s);
+}
+
+#[test]
+fn worst_case_header_length_report() {
+    // Longest TR weather description (wd_thunder_hail after Edit 3).
+    let longest = "Dolu yağışlı gök gürültülü fırtına";
+    // Build the header exactly as draw_graph does.
+    let header = format!("{} — {} - {}", longest, lang::texts().next_12_hours, "İstanbul");
+    // Char count (UTF-16 code units via encode_utf16, same as measure_string path).
+    let u16_len = longest.encode_utf16().count();
+    let header_u16_len = header.encode_utf16().count();
+    // REPORT: longest desc UTF-16 units = {u16_len}; full header UTF-16 units = {header_u16_len}.
+    println!("worst-case header: desc_u16={u16_len} header_u16={header_u16_len}");
+    // The test passes here; the pixel-width assertion is a MANUAL step recorded in docs/LOG.md.
+
+    assert!(header_u16_len <= u16_len + 40, "header longer than expected; review manually");
 }

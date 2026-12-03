@@ -3,6 +3,7 @@
 //! z-band; content is rendered from a weather text that mixes temperature runs and emoji runs.
 
 use crate::config::{self, Settings};
+use crate::lang;
 use crate::native::{displays, taskbar};
 use crate::ui::gdip::{self, Bitmap, Font, Graphics, SolidBrush, StringFormat};
 use crate::ui::theme;
@@ -155,7 +156,7 @@ impl Widget {
             offset_y: cfg.offset_y,
             hide_on_fullscreen: true,
             style: Style::new(cfg),
-            text: "Loading...".into(),
+            text: lang::texts().loading.into(),
             code: -1,
             drag_from: None,
             drag_moved: false,
