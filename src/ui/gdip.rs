@@ -100,6 +100,12 @@ impl Graphics {
         }
     }
 
+    pub fn flush(&self) {
+        unsafe {
+            let _ = GdipFlush(self.0, FlushIntention(0));
+        }
+    }
+
     pub fn measure_string(&self, s: &str, font: &Font) -> (f32, f32) {
         let wide: Vec<u16> = s.encode_utf16().collect();
         let layout = RectF {
@@ -325,6 +331,137 @@ impl Drop for StringFormat {
     fn drop(&mut self) {
         if !self.0.is_null() {
             unsafe { GdipDeleteStringFormat(self.0) };
+        }
+    }
+}
+
+// M9 wires this
+#[allow(dead_code)]
+pub struct LayeredSurface {
+    hdc: HDC,
+    dib: windows::Win32::Graphics::Gdi::HGDIOBJ,
+    old: windows::Win32::Graphics::Gdi::HGDIOBJ,
+    bmp: *mut GpBitmap,
+    bits: *mut u8,
+    w: i32,
+    h: i32,
+}
+
+#[allow(dead_code)]
+impl LayeredSurface {
+    pub fn new(w: i32, h: i32) -> Self {
+        use std::ffi::c_void;
+        use windows::Win32::Graphics::Gdi::*;
+        let w = w.max(1);
+        let h = h.max(1);
+        unsafe {
+            let hdc = CreateCompatibleDC(None);
+            let hdr = BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            };
+            let bmi = BITMAPINFO { bmiHeader: hdr, ..Default::default() };
+            let mut bits: *mut c_void = std::ptr::null_mut();
+            let dib: HGDIOBJ = CreateDIBSection(Some(hdc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
+                .expect("CreateDIBSection")
+                .into();
+            let old = SelectObject(hdc, dib.into());
+            let mut bmp: *mut GpBitmap = std::ptr::null_mut();
+            // PARGB 32bpp: GDI+ writes premultiplied and ULW expects premultiplied; no manual pass.
+            let fmt: i32 = 0x000E_200B; // PixelFormat32bppPARGB
+            let _ = GdipCreateBitmapFromScan0(w, h, w * 4, fmt, Some(bits as *const u8), &mut bmp);
+            Self { hdc, dib, old, bmp, bits: bits as *mut u8, w, h }
+        }
+    }
+
+    pub fn graphics(&self) -> Graphics {
+        let mut g: *mut GpGraphics = std::ptr::null_mut();
+        unsafe {
+            let _ = GdipGetImageGraphicsContext(self.bmp as *mut GpImage, &mut g);
+            let _ = GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+            let _ = GdipSetTextRenderingHint(g, TextRenderingHintAntiAliasGridFit);
+        }
+        Graphics(g)
+    }
+
+    pub fn width(&self) -> i32 {
+        self.w
+    }
+    pub fn height(&self) -> i32 {
+        self.h
+    }
+
+    pub fn present(&self, hwnd: windows::Win32::Foundation::HWND) {
+        use windows::Win32::Foundation::{COLORREF, POINT, RECT, SIZE};
+        use windows::Win32::Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION};
+        use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, ULW_ALPHA, UpdateLayeredWindow};
+        unsafe {
+            let mut r = RECT::default();
+            let _ = GetWindowRect(hwnd, &mut r);
+            let dst = POINT { x: r.left, y: r.top };
+            let size = SIZE { cx: self.w, cy: self.h };
+            let src = POINT { x: 0, y: 0 };
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            let ulw = UpdateLayeredWindow(
+                hwnd,
+                None,
+                Some(&dst),
+                Some(&size),
+                Some(self.hdc),
+                Some(&src),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            );
+            if ulw.is_err() {
+                let gle = windows::Win32::Foundation::GetLastError().0;
+                log_ulw_failure(hwnd, self.w, self.h, gle);
+            }
+        }
+    }
+
+}
+
+/// One-line append to %LOCALAPPDATA%\WeatherPill\debug.log (same LOCALAPPDATA
+/// app-data pattern as config.rs, fallback "."). Never panics.
+fn log_ulw_failure(hwnd: windows::Win32::Foundation::HWND, w: i32, h: i32, get_last_error: u32) {
+    use std::io::Write;
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let dir = base.join("WeatherPill");
+    let _ = std::fs::create_dir_all(&dir);
+    if let std::result::Result::Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("debug.log"))
+    {
+        let _ = writeln!(
+            f,
+            "UpdateLayeredWindow failed: GetLastError={get_last_error} hwnd={hwnd:?} size={w}x{h}"
+        );
+    }
+}
+
+impl Drop for LayeredSurface {
+    fn drop(&mut self) {
+        use windows::Win32::Graphics::Gdi::*;
+        unsafe {
+            if !self.bmp.is_null() {
+                let _ = GdipDisposeImage(self.bmp as *mut GpImage);
+            }
+            let _ = SelectObject(self.hdc, self.old);
+            let _ = DeleteObject(self.dib.into());
+            let _ = DeleteDC(self.hdc);
         }
     }
 }

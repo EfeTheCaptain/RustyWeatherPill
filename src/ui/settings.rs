@@ -9,18 +9,21 @@ use crate::ui::controls::{self, ButtonKind};
 use crate::ui::theme;
 use crate::ui::window::{self, WindowHandler};
 use windows::core::w;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{DeleteObject, DrawTextW, HFONT, HDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, DT_LEFT, DT_NOCLIP, DT_SINGLELINE, DT_WORDBREAK};
+use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AdjustWindowRectEx, DestroyWindow, DispatchMessageW, GetMessageW, IsDialogMessageW, MessageBoxW,
-    MoveWindow, PostQuitMessage, SetForegroundWindow, ShowWindow, TranslateMessage,
+    AdjustWindowRectEx, DestroyWindow, DispatchMessageW, GetMessageW, GetWindowRect,
+    IsDialogMessageW, MessageBoxW, MoveWindow, PostQuitMessage,
+    SetForegroundWindow, ShowWindow, TranslateMessage,
     MB_ICONWARNING, MB_OK, MESSAGEBOX_STYLE, MSG, SW_SHOW, WM_CLOSE,
     WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
-    WM_DRAWITEM, WM_ERASEBKGND, WS_CAPTION, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST,
-    WS_SYSMENU,
+    WM_DRAWITEM, WM_ERASEBKGND, WM_KEYDOWN, WS_CAPTION, WS_EX_DLGMODALFRAME,
+    WS_EX_TOPMOST, WS_SYSMENU,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -34,6 +37,7 @@ pub trait SettingsHost {
     fn cfg(&mut self) -> &mut Settings;
     /// Re-apply theme/widget config from the (mutated-in-place) cfg, without raising windows.
     fn apply(&mut self);
+    fn apply_live(&mut self, old_cfg: &Settings);
 }
 
 // Layout: compact, balanced settings page with consistent alignment and proportions.
@@ -86,6 +90,7 @@ struct Dialog {
     fonts: Vec<String>,
     ui_size_sel: usize,
     show_pill_sel: bool,
+    label_hwnds: Vec<HWND>,
 }
 
 /// Modal settings dialog on the current thread (nested message loop).
@@ -117,6 +122,7 @@ pub fn run(host: &mut dyn SettingsHost) -> SettingsResult {
         fonts: controls::font_families(),
         ui_size_sel: 1,
         show_pill_sel: false,
+        label_hwnds: Vec::new(),
     });
 
     let hwnd = window::create(
@@ -244,6 +250,7 @@ impl Dialog {
     fn lbl(&mut self, text: &str, x: i32, y: i32, w: i32, dim: bool) -> HWND {
         let h = controls::label(self.hwnd, text, self.s(x), self.s(y) + 2, self.s(w), self.s(30));
         controls::set_font(h, self.font);
+        self.label_hwnds.push(h);
         let _ = dim;
         h
     }
@@ -352,7 +359,13 @@ impl Dialog {
         controls::combo_set_dropped_width(lang, 220);
         y += ROW_H;
         // pill toggle: a single self-labelled toggle button (checkbox-style row)
-        self.btn_at(ID_SHOW_PILL, lang::texts().lbl_show_pill, CTRL_X, y, CTRL_W, 32);
+        let pill_w = (controls::measure_text_at_dpi(
+            self.font,
+            lang::texts().lbl_show_pill,
+            (96.0 * self.scale) as u32,
+        ) + 24)
+            .clamp(0, CLIENT_W - CTRL_X - M);
+        self.btn_at(ID_SHOW_PILL, lang::texts().lbl_show_pill, CTRL_X, y, pill_w, 32);
         let card_bottom = y + 32 + bottom_pad;
         y = card_bottom + self.s(section_gap);
         self.section_cards[2] = RECT { left: card_left, top: card_top, right: card_right, bottom: card_bottom };
@@ -412,6 +425,9 @@ impl Dialog {
             return;
         }
 
+        let old_cfg = self.host().cfg().clone();
+        let was_lang = lang::active();
+
         // Read every control first, then commit to the host config once.
         let widget_offset = controls::get_text(self.item(ID_OFFSET_X))
             .trim()
@@ -466,8 +482,76 @@ impl Dialog {
         cfg.graph_h = graph_h;
         cfg.show_pill = show_pill;
         cfg.sanitize();
+        let lang_changed = lang::resolve(&cfg.language) != was_lang;
+        self.host().apply_live(&old_cfg);
         self.host().cfg().clone().save();
-        self.finish(SettingsResult::Ok);
+        if lang_changed {
+            self.relabel_controls();
+        }
+    }
+
+    fn relabel_controls(&mut self) {
+        let t = lang::texts();
+        let label_texts = [
+            t.lbl_city,
+            t.lbl_offset_x,
+            t.lbl_offset_y,
+            t.lbl_font_family,
+            t.lbl_font_size,
+            t.lbl_graph_scale,
+            t.lbl_ui_size,
+            t.lbl_language,
+        ];
+        for (h, s) in self.label_hwnds.iter().zip(label_texts.iter()) {
+            controls::set_text(*h, s);
+        }
+        for (id, s) in [
+            (ID_SAVE, t.save),
+            (ID_CANCEL, t.cancel),
+            (ID_UI_SMALL, t.small),
+            (ID_UI_MEDIUM, t.medium),
+            (ID_UI_LARGE, t.large),
+            (ID_SHOW_PILL, t.lbl_show_pill),
+        ] {
+            let h = self.item(id);
+            controls::set_text(h, s);
+            unsafe {
+                let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(h), None, false);
+            }
+        }
+        let lang_h = self.item(ID_LANGUAGE);
+        let sel = controls::combo_sel(lang_h);
+        controls::combo_clear(lang_h);
+        controls::combo_add(lang_h, t.combo_auto);
+        controls::combo_add(lang_h, t.combo_english);
+        controls::combo_add(lang_h, t.combo_turkish);
+        controls::combo_set(lang_h, sel);
+        self.resize_show_pill();
+        unsafe {
+            let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(self.hwnd), None, true);
+        }
+    }
+
+    fn resize_show_pill(&mut self) {
+        let h = self.item(ID_SHOW_PILL);
+        if h.is_invalid() {
+            return;
+        }
+        let w = (controls::measure_text_at_dpi(
+            self.font,
+            lang::texts().lbl_show_pill,
+            (96.0 * self.scale) as u32,
+        ) + 24)
+            .clamp(0, CLIENT_W - CTRL_X - M);
+        unsafe {
+            let mut r = RECT::default();
+            if GetWindowRect(h, &mut r).is_err() {
+                return;
+            }
+            let mut pt = POINT { x: r.left, y: r.top };
+            let _ = ScreenToClient(self.hwnd, &mut pt);
+            let _ = MoveWindow(h, pt.x, pt.y, self.s(w), self.s(32), true);
+        }
     }
 
     fn item(&self, id: i32) -> HWND {
@@ -703,6 +787,12 @@ impl WindowHandler for Dialog {
             }
             WM_CLOSE => {
                 self.finish(SettingsResult::Cancel);
+                Some(LRESULT(0))
+            }
+            WM_KEYDOWN => {
+                if wparam.0 == VK_ESCAPE.0 as usize {
+                    self.finish(SettingsResult::Cancel);
+                }
                 Some(LRESULT(0))
             }
             _ => None,

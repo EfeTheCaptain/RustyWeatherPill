@@ -1,3 +1,6 @@
 /target/
 # Build output (the portable exe is attached to GitHub releases, never committed)
 /dist/
+/portable/
+*.exe
+*.bin

@@ -174,3 +174,41 @@ preserved). app.rs only.
 
 **Regression check (manual):** toggle the pill off, wait for a weather tick, toggle on â€”
 the pill must show the current temperature, not "Loading...".
+
+## Bug report — transparent pill missing 2026-12-14
+
+User words: "confirmed it is still broken. DO NOT try to manually fix it. Follow the orchestrator's procedure."
+Prior symptom: "it's gone completely. There is no task pill widget. only the task tray icon. Also clicking on the tray icon doesn't do anything."
+Classification: (c) Bug/mistake report. Route: investigate -> planner corrects SPEC s13 -> CODER implements -> reviewer verifies. No orchestrator hand-edits to source.
+
+## Bug report 2 — pill window present but zero pixels 2026-12-14
+
+User words: "taskbar widget is not there."
+Evidence (orchestrator probe): process running/responding; WeatherPillWidget window exists, visible, exstyle 0x08080088 (LAYERED set), rect 83x39 at taskbar; PrintWindow(PW_RENDERFULLCONTENT) capture = 0/3237 non-zero pixels. Present path (UpdateLayeredWindow) evidently failing/rejected silently (results discarded with let _ =).
+Classification: (c) Bug. Route: researcher diagnose -> planner correct SPEC -> CODER fix -> audit -> release cycle. No orchestrator hand-edits.
+
+## Bug report 3 — round2 build still zero pixels 2026-12-14
+
+User prompt (previous): "taskbar widget is not there."
+After round-2 fix (present-after-MoveWindow, premultiply-at-render-end, ULW error logging) + full release cycle: process running, window 83x39 visible, PrintWindow(PW_RENDERFULLCONTENT) still 0/3237 non-zero, AND no debug.log created => UpdateLayeredWindow is NOT failing (would have logged). So either present commits transparent pixels (drawing never reaches DIB bits), or PrintWindow cannot capture layered windows (probe invalid). Next diagnosis must distinguish: screen-pixel capture (BitBlt of screen rect) vs PrintWindow; verify DIB bits content directly (readback probe) before more code changes.
+
+## Bug report 4 — round3 PARGB build flat dark, no text 2026-12-14
+
+User instruction followed: docs checked, diagnosis applied (PARGB, stride w*4, no premultiply loop, flush, WeatherPill log dir), audit PASS, full release cycle done.
+Orchestrator screen BitBlt after relaunch: rect shows UNIFORM 0x1C1C1C x3237 both REST and HOVER, mean 84.0, lighttext_hits=0. No transparent wallpaper, no text, no hover change. Worse/different failure than round2 (hover black was 63%). Suggests PARGB+stride surface presents opaque-ish wrong content or GDI+ PARGB writes different layout (maybe bitmap flips/offsets drawing outside visible rows, or clear color interpreted premultiplied wrong). debug.log (WeatherPill dir) check pending in diagnosis.
+Route: researcher -> planner -> CODER -> audit -> release+screen proof. No manual fix.
+
+## 2026-12-14 05:44:37
+- USER SAID: "pill is ok. That's the issue of settings button"
+- Scope change: stop all pill work; settings Save must stay open; Turkish show-pill button text must fit (dynamic wrap preferred, widen if not).
+
+
+## 2026-12-14 05:47:36
+- USER SAID: "Apply and stay open"; USER SAID: "if wrap possible, wrap, if not whatever works"
+
+
+## 2026-12-14 06:09:53
+- USER SAID: 'Rename immediately'
+- USER SAID: 'Widen button instead'
+- USER SAID: 'Allow extra fixes'
+- Scope/design change: settings labels must relabel live on Save; show-pill button widens instead of wraps; planner may include other settings UI fixes if needed. Pill stays done/untouched.

@@ -7,7 +7,7 @@ use crate::config::Settings;
 use crate::lang;
 use crate::ui::forecast::{Forecast, WM_FORECAST_RESULT, WM_GRAPH_SIZE};
 use crate::ui::icon::{TrayIcon, WM_TRAY};
-use crate::ui::settings::{self, SettingsHost, SettingsResult};
+use crate::ui::settings::{self, SettingsHost};
 use crate::ui::theme;
 use crate::ui::weather_icons::{self, WeatherIcon};
 use crate::ui::widget::{Widget, WM_WIDGET_CLICK, WM_WIDGET_FULLSCREEN, WM_WIDGET_MENU, WM_WIDGET_MOVED};
@@ -412,20 +412,7 @@ impl App {
             let _ = KillTimer(Some(self.hwnd), TIMER_POS);
             let _ = KillTimer(Some(self.hwnd), TIMER_WEATHER);
         }
-        let orig = self.cfg.clone();
-        let result = settings::run(self);
-        if result == SettingsResult::Ok {
-            let city_changed = self.cfg.city != orig.city;
-            let pill_changed = self.cfg.show_pill != orig.show_pill;
-            lang::set(lang::resolve(&self.cfg.language));
-            self.apply_config();
-            if pill_changed {
-                self.build_widget();
-            }
-            if city_changed {
-                self.fetch_weather(true);
-            }
-        }
+        let _ = settings::run(self);
         unsafe {
             SetTimer(Some(self.hwnd), TIMER_POS, 30_000, None);
             SetTimer(Some(self.hwnd), TIMER_WEATHER, 5 * 60 * 1000, None);
@@ -482,6 +469,18 @@ impl SettingsHost for App {
     /// Re-apply the (mutated-in-place) config without raising windows.
     fn apply(&mut self) {
         self.apply_config();
+    }
+    /// Live-apply from settings Save (window stays open): language, theme/layout,
+    /// pill rebuild on toggle, forced city refetch. Close time no longer re-applies.
+    fn apply_live(&mut self, old_cfg: &Settings) {
+        lang::set(lang::resolve(&self.cfg.language));
+        self.apply_config();
+        if old_cfg.show_pill != self.cfg.show_pill {
+            self.build_widget();
+        }
+        if old_cfg.city != self.cfg.city {
+            self.fetch_weather(true);
+        }
     }
 }
 

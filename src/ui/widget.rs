@@ -5,13 +5,13 @@
 use crate::config::{self, Settings};
 use crate::lang;
 use crate::native::{displays, taskbar};
-use crate::ui::gdip::{self, Bitmap, Font, Graphics, SolidBrush, StringFormat};
+use crate::ui::gdip::{self, Bitmap, Font, Graphics, LayeredSurface, SolidBrush, StringFormat};
 use crate::ui::theme;
 use crate::ui::window::{self, WindowHandler};
 use std::sync::atomic::{AtomicIsize, Ordering};
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, InvalidateRect, SetWindowRgn};
+use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_LBUTTON,
@@ -20,7 +20,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, GetCursorPos, IsWindowVisible, MoveWindow, PostMessageW, ShowWindow,
     EVENT_OBJECT_REORDER, EVENT_SYSTEM_FOREGROUND, SW_HIDE, SW_SHOWNA, WINEVENT_OUTOFCONTEXT,
     WM_APP, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT,
-    WM_RBUTTONUP, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    WM_RBUTTONUP, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WS_VISIBLE,
 };
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -115,6 +116,7 @@ pub struct Widget {
     drag_from: Option<(i32, i32)>, // (cursor x, window x) at mouse-down; Some() = pressed
     drag_moved: bool,              // travelled past the slop, so this is a drag not a click
     hover: bool,
+    surface: Option<LayeredSurface>,
     tracking: bool,
     paused: bool,
     suppressed: bool,
@@ -123,6 +125,7 @@ pub struct Widget {
     run_h: f32, // underlying (unscaled) measured line height for the current text
     scale: f32,
     last_rect: RECT,
+    #[allow(dead_code)]
     buffer: Option<Bitmap>,
     measure_bmp: Bitmap,
     fg_hook: HWINEVENTHOOK,
@@ -161,6 +164,7 @@ impl Widget {
             drag_from: None,
             drag_moved: false,
             hover: false,
+            surface: None,
             tracking: false,
             paused: false,
             suppressed: false,
@@ -179,7 +183,7 @@ impl Widget {
         let hwnd = window::create(
             w!("WeatherPillWidget"),
             w!(""),
-            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+            WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
             WS_POPUP | WS_VISIBLE,
             0,
             0,
@@ -223,6 +227,7 @@ impl Widget {
         widget.resize_to_content();
         widget.render_buffer();
         widget.update_visibility();
+        widget.invalidate();
         widget
     }
 
@@ -433,6 +438,10 @@ impl Widget {
         // position_core early-returns when its target equals last_rect, so it has to learn
         // where the window actually went or the next tick would skip the correcting move.
         self.last_rect = RECT { left: x, top: y, right: x + self.w, bottom: y + self.h };
+        // Route through the shared reposition path (it no-ops while drag_from is set, so the
+        // pointer keeps owning the position), then re-blit so each drag move presents.
+        self.position_core(false);
+        self.invalidate();
     }
 
     /// Release the drag. `commit` persists where it landed; a cancelled drag leaves the offset
@@ -517,6 +526,8 @@ impl Widget {
         unsafe {
             let _ = MoveWindow(self.hwnd, x, y, self.w, self.h, true);
         }
+        // ULW blits at the window's current position: re-present right after the move.
+        self.invalidate();
         if raise {
             taskbar::raise_topmost(self.hwnd);
         }
@@ -524,15 +535,14 @@ impl Widget {
     }
 
     fn update_region(&self) {
-        let r = self.s(8.0).min(self.h / 2);
-        unsafe {
-            let rgn = CreateRoundRectRgn(0, 0, self.w + 1, self.h + 1, r * 2, r * 2);
-            let _ = SetWindowRgn(self.hwnd, Some(rgn), true); // window takes ownership
-        }
+        // Per-pixel alpha (UpdateLayeredWindow) handles the capsule shape now;
+        // no window region — rounded corners stay anti-aliased.
     }
 
     fn invalidate(&self) {
-        if !self.hwnd.is_invalid() {
+        if let Some(surf) = &self.surface {
+            surf.present(self.hwnd);
+        } else if !self.hwnd.is_invalid() {
             unsafe {
                 let _ = InvalidateRect(Some(self.hwnd), None, false);
             }
@@ -541,10 +551,13 @@ impl Widget {
 
     fn render_buffer(&mut self) {
         let pal = theme::current();
-        let bmp = Bitmap::new(self.w.max(1), self.h.max(1));
+        let surf = LayeredSurface::new(self.w.max(1), self.h.max(1));
         {
-            let g = Graphics::from_bitmap(&bmp);
-            g.clear(if self.hover { pal.bg_hover } else { pal.bg });
+            let g = surf.graphics();
+            g.clear(0x0000_0000);
+            let r = (self.s(8.0) as f32).min(self.h as f32 / 2.0);
+            let capsule = SolidBrush::new(if self.hover { 0x4FFF_FFFF } else { 0x0100_0000 });
+            g.fill_rounded(&capsule, gdip::rectf(0.0, 0.0, self.w as f32, self.h as f32), r);
 
             let runs = split_runs(&self.text);
             let mut x = self.s(config::PAD_X) as f32;
@@ -575,21 +588,14 @@ impl Widget {
                 }
                 x += wpx;
             }
+            g.flush();
         }
-        self.buffer = Some(bmp);
+        self.surface = Some(surf);
     }
 
     fn paint(&mut self) {
-        use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
-        let mut ps = PAINTSTRUCT::default();
-        let hdc = unsafe { BeginPaint(self.hwnd, &mut ps) };
-        if let Some(buf) = &self.buffer {
-            let g = Graphics::from_hdc(hdc);
-            g.draw_bitmap(buf, 0, 0);
-        }
-        unsafe {
-            let _ = EndPaint(self.hwnd, &ps);
-        }
+        // Layered windows present via UpdateLayeredWindow (invalidate);
+        // WM_PAINT has no blit to do.
     }
 
     fn track_leave(&self) {

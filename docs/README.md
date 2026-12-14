@@ -9,7 +9,7 @@ Open only the file that answers your question.
 | `CHANGES.md` | What did the user ask for, in their own words, and what changed as a result? |
 | `LOG.md` | Which checks are automated, and which still need a human eyeball? |
 
-## Current state (v0.1.5)
+## Current state (v0.1.6)
 
 - Turkish/English language support, selectable in Settings, default `Auto` (follows Windows).
 - Taskbar pill can be hidden entirely; tray icon, menu and tooltip always remain.

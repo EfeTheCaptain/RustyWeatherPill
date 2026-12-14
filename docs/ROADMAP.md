@@ -154,3 +154,104 @@ Done when:
 - Manual eyeball: no English in TR mode (MANUAL).
 - Overflow report produced (text file or test output) for approval; no silent widening.
 - UTF-16 round-trip test passes for all 7 Turkish-specific chars.
+
+---
+
+## M8 — FEATURE C: GDI+ Layered Surface Primitives (PARGB + No Premultiply + ULW Error Log)
+
+Files: `src\ui\gdip.rs` only.
+
+- `LayeredSurface::new`: pass `stride = w * 4`, `PixelFormat32bppPARGB` (`0x000E_200B`) —
+  fix on-disk `stride = 0` / `0x0026_200A`. **Correct constant per `gdipluspixelformats.h`**:
+  index 11 + PAlpha bit; previous `0x000E_200A` (index 10 + PAlpha) was malformed ARGB
+  causing silent draw no-op → zero bits committed → invisible widget.
+- Drop `premultiplied: Cell<bool>` and **entire premultiply loop in `present()`** —
+  double-premultiply was collapsing capsule to near-black (hover 63% pure black).
+- `LayeredSurface::present(hwnd)`: pure ULW call — check BOOL return; on failure
+  `GetLastError()` → append `%LOCALAPPDATA%\WeatherPill\debug.log` (matches
+  `config::dir()` at `src/config.rs:116`, not `RustyWeatherPill`).
+  `timestamp ULW err=0x{:X}`; no new deps, no temporary probe code.
+- `Graphics::from_bitmap_antialias` unchanged (`TextRenderingHintAntiAliasGridFit`).
+- Keep `Bitmap::new` / `Graphics::from_bitmap` (solid-mode) untouched (forecast / settings).
+
+Done when:
+- `cargo check --all-targets` warning-free.
+- `cargo test` all pass (existing tests untouched).
+- Existing solid-mode GDI+ signatures unchanged.
+
+## M9 — FEATURE C: Always-Invisible Pill Widget (Rest Alpha + Present-After-Move + Flush + Drag Smooth)
+
+Files: `src\ui\widget.rs`. Depends on M8.
+
+- **Fix A (rest capsule alpha)**: `render_buffer` fill `0x0100_0000` (alpha=1) — revert
+  on-disk `0xFF00_0000`.
+- **Fix B (construction present timing)**: `Widget::new`:
+  `resize_to_content` → `render_buffer` → `update_visibility` (→ `sync_position` →
+  `position_core` → sets `last_rect`) → **then** first `invalidate()` / `present()`.
+- **Fix C (reposition present)**: `position_core` after `MoveWindow` **immediately calls
+  `invalidate()`** so ULW content follows window.
+- **Fix D (drag present)**: `drag_to` after `last_rect` update calls
+  `position_core(false)` (no raise) then `invalidate()` — smooth drag, no 1 s tick wait.
+- **Fix E (GDI+ flush)**: `render_buffer` calls `GdipFlush(g)` after drawing, before
+  surface store.
+- **Remove premultiply call** in `render_buffer` (M8 Fix B).
+- `invalidate` → `LayeredSurface::present`; `paint`/`update_region` no-op.
+- Hover/drag/repos trigger re-render+present.
+
+Done when:
+- `cargo check --all-targets` warning-free; `cargo test` all pass.
+- Manual smoke (orchestrator screen-capture histograms): rest — transparent + text-color
+  cluster present over taskbar; hover — mean luminance UP (translucent white `0x4FFFFFFF`,
+  NOT black); drag persists content, smooth (no 1 s lag); forecast unchanged.
+- Click/drag whole capsule; clicks outside rounded corners pass through.
+
+## M10 — FEATURE C: App Wiring & Release Verification
+
+Files: `src\app.rs`. Depends on M9.
+
+- `build_widget()`: creates layered widget unconditionally; no config branch.
+- **No tray gate change** — `app.rs:545` `!cfg.show_pill` left intact (user: restore
+  previously working feature only).
+- No settings dialog / tray menu changes.
+
+Done when:
+- `cargo check --all-targets` warning-free; `cargo test` all pass (0 failures).
+- `cargo build --release` succeeds zero new deps.
+- Manual smoke (100% & 150% DPI): app starts, pill invisible bg + hover glow; no restart;
+  forecast works.
+- Manual smoke: pill left-click (anywhere capsule) opens forecast; tray left-click only
+  when `show_pill=false`.
+
+---
+
+## M11 — SETTINGS: Save-stay-open + Live relabel + Show-pill button widen
+
+Files: `src\ui\settings.rs`, `src\ui\controls.rs`, `src\app.rs`. Depends on M10 (FEATURE C complete).
+
+- **Save-stay-open + Live relabel**:
+  - `Dialog` struct: add `label_hwnds: [HWND; 9]` (or `Vec<HWND>`) to store label HWNDs from `lbl()`.
+  - `lbl()`: store each created label HWND into `self.label_hwnds` by fixed index.
+  - `save()`: capture `old_cfg = self.host().cfg().clone()` BEFORE commit; read controls → commit to cfg → detect `lang_changed` → `lang::set(...)` → `self.host().apply_live(&old_cfg)` → `cfg.save()` → if `lang_changed` call `self.relabel_controls()` → **return early, no `finish(Ok)`**.
+  - `relabel_controls(&mut self)` (new): iterate `self.label_hwnds` → `controls::set_text(hwnd, new_text)`; buttons by ID (Save, Cancel, UI-size×3, Show-pill) → `SetWindowText` + `InvalidateRect`; language combo: `controls::combo_clear(hwnd)` + re-add 3 items from `lang::texts()` + restore selection; update `self.section_names` + `InvalidateRect` headers; `InvalidateRect(tip_rect)`.
+  - `ID_SAVE` handler unchanged (calls `self.save()`).
+  - `ID_CANCEL` / `WM_CLOSE` unchanged → `finish(Cancel)`.
+  - `WM_KEYDOWN` / `VK_ESCAPE` → `finish(Cancel)` added in `Dialog::message`.
+  - **SettingsHost trait**: add `fn apply_live(&mut self, old_cfg: &Settings);` — App implements: `lang::set(lang::resolve(&self.cfg.language))`; `self.apply_config()`; `if old_cfg.show_pill != self.cfg.show_pill { self.build_widget(); }`; `if old_cfg.city != self.cfg.city { self.fetch_weather(true); }`.
+  - `app.rs run_settings()`: **remove** `if result == SettingsResult::Ok` block (L417-428) and `orig` clone (L415); keep timer re-arm + widget resume (L429-435). Live apply + relabel already happened in Save.
+
+- **Show-pill button widen** (not wrap):
+  - In `build()`: measure `lbl_show_pill` text at current font+DPI via `controls::measure_text_at_dpi()`, add 24px padding, clamp to `CLIENT_W - CTRL_X - M`, pass calculated width to `btn_at`. Height stays 32.
+  - `controls.rs`: new `measure_text_at_dpi(font: HFONT, text: &str, dpi: u32) -> i32` using `GetTextExtentPoint32` (or `DrawText DT_CALCRECT`).
+  - `controls.rs`: new `combo_clear(hwnd: HWND)` — `SendMessageW(hwnd, CB_RESETCONTENT, 0, 0)`.
+  - `draw_button` unchanged (no `wrap` param, no `DT_WORDBREAK`).
+  - `CLIENT_H` **unchanged at 872** (no height growth).
+
+- **Language combo**: Live relabel now implemented (see `relabel_controls`).
+
+Done when:
+- `cargo check --all-targets` warning-free; `cargo test` all pass (35+ target).
+- Manual: Save stays open; values persist across reopen; post-Save unsaved edit discarded by Cancel; **Live relabel**: English→Turkish Save → all labels/buttons/combos/tip instantly Turkish, edit contents preserved, selections preserved, focus preserved.
+- TR "Görev çubuğunda pili göster" fully visible in widened button, no clipping at 100%/125%/150% DPI.
+- EN "Show pill in taskbar" in measured-width button (wider than before but reasonable, not absurd).
+- Pill toggle works; Esc closes as Cancel; live apply on language/pill/city; DPI 100%/150% dialog fits.
+- Gates: `cargo check --all-targets` warning-free; `cargo test` >= 35 passing, 0 failed; `cargo build --release` OK.

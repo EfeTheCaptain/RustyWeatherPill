@@ -7,13 +7,14 @@
 use crate::ui::theme::{self, mix};
 use crate::ui::window;
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, EnumFontFamiliesExW,
-    GetDC, InvalidateRect, Polyline, ReleaseDC, SelectObject, SetBkMode,
-    SetTextColor, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_QUALITY, DT_CENTER, DT_END_ELLIPSIS,
-    DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_BOLD, FW_NORMAL, HBRUSH, HDC,
-    HFONT, LOGFONTW, OUT_DEFAULT_PRECIS, PS_SOLID, TEXTMETRICW, TRANSPARENT,
+    CreateCompatibleDC, CreateFontW, CreatePen, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW,
+    EnumFontFamiliesExW, GetDC, GetTextExtentPoint32W, InvalidateRect, Polyline, ReleaseDC,
+    SelectObject, SetBkMode, SetTextColor, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_QUALITY,
+    DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_BOLD,
+    FW_NORMAL, HBRUSH, HDC, HFONT, LOGFONTW, OUT_DEFAULT_PRECIS, PS_SOLID, TEXTMETRICW,
+    TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{
     SetWindowTheme, DRAWITEMSTRUCT, ODS_COMBOBOXEDIT, ODS_DISABLED, ODS_HOTLIGHT, ODS_SELECTED,
@@ -22,8 +23,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, SendMessageW,
     SetWindowLongPtrW, SetWindowTextW, BS_OWNERDRAW, CBS_DROPDOWNLIST, CBS_HASSTRINGS,
-    CBS_OWNERDRAWFIXED, CB_ADDSTRING, CB_GETCURSEL, CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_SETCURSEL,
-    ES_AUTOHSCROLL, GWLP_USERDATA, HMENU, WINDOW_EX_STYLE, WINDOW_STYLE, WM_SETFONT, WS_BORDER,
+    CBS_OWNERDRAWFIXED, CB_ADDSTRING, CB_GETCURSEL, CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_RESETCONTENT,
+    CB_SETCURSEL, ES_AUTOHSCROLL, GWLP_USERDATA, HMENU, WINDOW_EX_STYLE, WINDOW_STYLE, WM_SETFONT, WS_BORDER,
     WS_CHILD, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 use windows::Win32::Graphics::GdiPlus::{
@@ -254,6 +255,37 @@ pub fn combo_add(h: HWND, s: &str) {
 pub fn combo_set(h: HWND, i: i32) {
     unsafe {
         SendMessageW(h, CB_SETCURSEL, Some(WPARAM(i as isize as usize)), Some(LPARAM(0)));
+    }
+}
+
+pub fn combo_clear(h: HWND) {
+    unsafe {
+        let _ = SendMessageW(h, CB_RESETCONTENT, Some(WPARAM(0)), Some(LPARAM(0)));
+    }
+}
+
+/// Logical (96-DPI) pixel width of `text` in `font`. Callers feed the result
+/// into DPI-scaling layout helpers (e.g. settings btn_at applies s() itself),
+/// so the physical measurement is converted back with `dpi`.
+pub fn measure_text_at_dpi(font: HFONT, text: &str, dpi: u32) -> i32 {
+    unsafe {
+        let screen = GetDC(None);
+        if screen.is_invalid() {
+            return 0;
+        }
+        let mem = CreateCompatibleDC(Some(screen));
+        let old = SelectObject(mem, font.into());
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let mut size = SIZE::default();
+        let ok = GetTextExtentPoint32W(mem, &wide, &mut size).as_bool();
+        SelectObject(mem, old);
+        let _ = DeleteDC(mem);
+        let _ = ReleaseDC(None, screen);
+        if !ok {
+            return 0;
+        }
+        let d = if dpi == 0 { 96 } else { dpi as i32 };
+        (size.cx * 96 + d / 2) / d
     }
 }
 
