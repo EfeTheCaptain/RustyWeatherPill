@@ -94,7 +94,7 @@ fn daily_from_json(root: &serde_json::Value) -> Vec<DailyEntry> {
         let Some(t_min) = mins.and_then(|m| m.get(i)).and_then(|v| v.as_f64()) else { continue };
         let precip_pct = precips
             .and_then(|p| p.get(i))
-            .map(|v| v.as_i64().unwrap_or(0) as i32)
+            .map(|v| v.as_f64().map(|x| x.round() as i32).unwrap_or(0))
             .unwrap_or(0);
         list.push(DailyEntry {
             rd: Date::new(y, mo, da).to_rd(),

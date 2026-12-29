@@ -165,9 +165,11 @@ impl App {
             if f.alive() {
                 f.close_graph(); // WM_GRAPH_SIZE cleanup lands right after
                 self.forecast = None;
+                self.daily = None;
                 return;
             }
             self.forecast = None;
+            self.daily = None;
         }
         let (gw, gh) = self.cfg.graph_size();
         let desc = lang::weather_description(self.code);
@@ -581,6 +583,7 @@ impl WindowHandler for App {
                     self.cfg.save();
                 }
                 self.forecast = None;
+                self.daily = None;
                 Some(LRESULT(0))
             }
             WM_WIDGET_MENU => {
@@ -618,6 +621,7 @@ impl WindowHandler for App {
                     }
                 }
                 self.forecast = None;
+                self.daily = None;
                 Some(LRESULT(0))
             }
             WM_SETTINGCHANGE => {
