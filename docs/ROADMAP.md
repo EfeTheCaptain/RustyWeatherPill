@@ -1,257 +1,123 @@
-# ROADMAP — Turkish language support + Pill toggle (FEATURE B)
+# ROADMAP — Precip threshold colors + Bold graph text + 7-day forecast popup
 
-Gate commands (every milestone): `cargo check --all-targets` (warning-free) and
-`cargo test` (all passing, zero failures). Target counts: M1=31, M2=31, M3=31, M4=31, M5=32, M6=32, M7=35.
-Work on top of HEAD `15aae20`, clean tree.
+Gate commands (every milestone): `cargo check --all-targets` (0 warnings) and
+`cargo test` (0 failures). Baseline verified 2026-12-29 at HEAD `6f282f7` (v0.1.6),
+clean tree: **35 passed / 0 failed**. (The dispatch's "24 tests" is stale — v0.1.5's
+language feature shipped with its tests; 35 is the real green number.)
+Target counts: MS1=39, MS2=40, MS3=40, MS4=41.
 
-## M1 — Language state + persistence (backend, no UI yet)
+Shipped prior work (kept for history, do not re-run): M1-M11 of the previous
+roadmap — TR/EN localization, pill toggle, invisible-capsule pill, save-stay-open
+settings — all live at HEAD v0.1.6.
 
-Files: `src\lang.rs` (new: Lang enum, EN/TR Texts, LANG mutex, set/texts,
-weather_description), `src\config.rs` (language field, sanitize arm, tests),
-`Cargo.toml` (add `"Win32_Globalization"` to the windows features list),
-`src\lib.rs` (add `pub mod lang;`).
-No call sites changed yet — the app still shows English everywhere.
+Detailed design + exact seams: `docs/SPEC.md` (all file:line references there).
 
-- lang.rs `set()`/`texts()` follow the theme::STYLE mutex pattern; `Lang` is Copy.
-- `GetUserDefaultUILanguage()` helper `lang::resolve_auto() -> Lang` (Turkish when
-  `langid & 0x3FF == 0x1F`, else En).
-- config.rs: `language` field, default "Auto", sanitize clamps to "Auto" on any
-  non-`Auto|English|Turkish` value. serde `#[serde(default)]` handles missing key.
+## MS1 — Data layer: config field, lang strings, daily fetch/parse (T1, T2, T3 — parallel)
 
-Done when:
-- `cargo check --all-targets` warning-free.
-- `cargo test` passes with new config test: `{"city":"Berlin","offset_x":120,...}`
-  (the legacy 0.1.4 JSON from `legacy_csharp_file_loads_with_new_defaults`) loads
-  with `language == "Auto"` — extends the existing legacy test, does not replace it.
-- New config test: `{"language":"klingon"}` sanitizes to `"Auto"`;
-  `{"language":"Turkish"}` survives sanitize unchanged.
-- New lang test: `texts()` returns EN by default; after `set(Lang::Tr)`,
-  `texts().menu_settings == "Ayarlar"`; `weather_description(61)` is "Yağmur" under
-  Tr and "Rain" under En.
-- New lang test: TR and EN Texts have identical field sets (compile-enforced by the
-  struct; test asserts TR has no empty string in any field — `TR` non-empty check).
+Files: `src\config.rs`, `src\lang.rs`, `src\weather.rs`. Disjoint — parallel.
 
-## M2 — App + weather surfaces read the global
-
-Files: `src\app.rs`, `src\weather.rs` (unchanged function, callers rerouted),
-`src\ui\widget.rs`, `src\ui\forecast.rs`.
-
-- app.rs run(): after `Settings::load()`, `lang::set(lang::resolve(cfg.language))`
-  (a `resolve` that maps "Turkish"->Tr, "English"->En, "Auto"->resolve_auto()).
-- app.rs: replace `self.text == "Loading..."` lifecycle check with
-  `self.displayed_city.is_empty()` (removes string-sentinel coupling, app.rs:245).
-- app.rs: menu items, tooltip format, error display text, "Loading..." initial text
-  routed through lang::texts() per SPEC §7.
-- app.rs run_settings Ok arm: re-run `lang::set(lang::resolve(...))` from the
-  mutated cfg before `apply_config()`.
-- widget.rs:158 and forecast.rs:83/145/299 routed through lang::texts();
-  forecast header takes the localised `next_12_hours`.
-- app.rs toggle_forecast: `weather_description` -> `lang::weather_description`.
-
-Done when:
-- `cargo check --all-targets` warning-free; `cargo test` all pass (24 existing
-  untouched — the app.rs tests cover retry math only, unaffected).
-- Manual smoke (developer machine, not CI): set `language` to "Turkish" in
-  settings.json, launch, right-click tray: menu shows Şimdi Güncelle / Önbelleği
-  Temizle / Ayarlar / Çıkış. Hover: tooltip shows Turkish description + "%... yağış".
-  Left-click: popup header "Sonraki 12 saat". Kill app, set "English", relaunch:
-  English everywhere. (Manual-only; recorded in LOG.)
-- Pill renders "Yükleniyor..." at startup under Turkish without layout break
-  (content-fit resize path, widget.rs:282).
-
-## M3 — Settings dialog: language row + localised labels
-
-Files: `src\ui\settings.rs` only. Depends on M1 (lang::texts) and M2 (nothing
-structural, but keep serial: same tree).
-
-- ID_LANGUAGE: i32 = 1014; row inserted after Interface size per SPEC §4;
-  CLIENT_H 770 -> 822.
-- All labels/buttons/section names/message/tip routed through lang::texts() with
-  Turkish strings chosen for fit (SPEC §6).
-- load_values(): combo selection from cfg.language (case-insensitive, unwrap_or(0)).
-- save(): `cfg.language = ["Auto","English","Turkish"][sel].into();` next to ui_size.
-- Dialog text is captured ONCE at `run()` entry (before build) into a local
-  `let t = *lang::texts();` — Texts is a struct of &'static str, Copy-able via
-  dereference; no per-paint mutex churn and no mid-dialog language flip.
-
-Done when:
-- `cargo check --all-targets` warning-free; `cargo test` all pass.
-- Manual smoke at 100% and 150% DPI: dialog opens, no clipping of the Language row,
-  Save/Cancel visible, tip wraps to the same 2 lines as before, dialog still fits
-  1080p; the +52 px growth follows s() exactly (no hardcoded px outside s()).
-- Manual smoke: Language=Turkish saved, dialog reopened, all labels Turkish,
-  combobox shows Türkçe selected; Cancel reverts nothing (language untouched on
-  Cancel — verify the cfg-clone-on-open / commit-on-save path keeps this true).
-- Save with empty City still shows the warning MessageBox, now in the active
-  language ("Şehir gerekli."), and does NOT close the dialog.
-
-## M4 — Regression sweep + gates
-
-Files: none new (verification only; fixes go back into M1-M3 files).
-
-Done when:
-- `cargo check --all-targets` — zero warnings.
-- `cargo test` — 24 existing + M1's new tests all pass; count documented in LOG.
-- Old-format check: a settings.json copied from a real 0.1.4 install (or the legacy
-  test fixture) loads with language "Auto" and every other field as before — the
-  extended legacy test is the machine check; the manual file is belt-and-braces.
-- Weather cache with English text ("12°C ☔") from a previous run still loads and
-  displays unchanged (cache format untouched — verified by reading M2 diff, no
-  weather.rs cache change).
-- `cargo build --release` succeeds (windows_subsystem attr + release profile unchanged).
-
-## M5 — FEATURE B: Config show_pill field + legacy-true test
-
-Files: `src\config.rs` (add `show_pill: bool`, Default true, sanitize no-op), `src\lib.rs` (no change).
-
-- `Settings` struct (config.rs:24) gains `show_pill: bool`.
-- `impl Default` (config.rs:47) sets `show_pill: true`.
-- Sanitize (config.rs:85) leaves bools untouched.
-- Legacy JSON without the key loads with `show_pill == true` (extends existing legacy test).
+- config.rs: `graph_text_bold: bool` (Default false, container `#[serde(default)`
+  covers missing keys), no sanitize arm (bools untouched).
+- lang.rs: 11 new `Texts` fields EN+TR exactly per SPEC §4 table
+  (`lbl_graph_bold`, `btn_7day`, `daily_title`, `today`, `day_mon..day_sun`).
+- weather.rs: `DAILY_COUNT=7`, `DailyEntry` struct, pure `daily_from_json(root)`
+  parser (missing daily → empty; missing temp → skip day; null precip → 0),
+  `get_daily(city)` hitting the verified URL (SPEC §3.1).
 
 Done when:
 - `cargo check --all-targets` warning-free.
-- `cargo test` passes with new config test: legacy 0.1.4 JSON (no `show_pill` key) loads with `show_pill == true`.
-- New config test: `{"show_pill":false}` survives round-trip; `{"show_pill":true}` survives.
-- Gate: `cargo check --all-targets` warning-free; `cargo test` >= 31 passing (24 existing + M1's 7 + this 1), 0 failed.
+- `cargo test` **39 passed, 0 failed** (35 + 3 new test fns: config
+  default/round-trip; lang both-language non-empty for the 11 new fields; weather
+  canned-payload parse — fixture = the live Istanbul response in SPEC, asserting 7
+  entries with rd of 2026-12-29, code 61, 10.3/5.1/100 — plus a null/missing-fields
+  variant).
+- The legacy 0.1.4 JSON fixture still loads with `graph_text_bold == false`
+  (extends the existing legacy test).
+- Existing 35 tests untouched and green.
 
-## M6 — FEATURE B: Settings dialog (ID_LANGUAGE=1014 combobox + localised labels + ID_SHOW_PILL=1015 toggle + CLIENT_H 822->872)
+## MS2 — FEATURE A: precipitation threshold colors (T5, forecast.rs part 1)
 
-Files: `src\ui\settings.rs`, `src\ui\controls.rs` (reuse existing combobox helpers), `src\lang.rs` (add `lbl_show_pill`, `lbl_language` already in M1).
+Files: `src\ui\forecast.rs` (colors + `precip_color` only in this milestone's
+commit). Can land together with T4/T5 as one wave, but the colors are independently
+verifiable.
 
-- `ID_LANGUAGE=1014`: combobox row after Interface size, using `combo_at`/`combo_add`/`combo_set`/`combo_sel`/`combo_item_text`.
-- `ID_SHOW_PILL=1015`: single `btn_at` toggle button reusing radio-group pattern (ID_UI_SMALL/MEDIUM/LARGE at settings.rs:338-340, drawn selected via `is_selected` at :612). Label: "Show pill in taskbar" / "Görev çubuğunda pili göster".
-- `CLIENT_H` from 822 -> 872 (language row already at 822, pill row adds ROW_H=50).
-- All labels/buttons/section names/message/tip routed through `lang::texts()` with Turkish strings chosen for fit.
-- `load_values()`: combo selection from `cfg.language` (case-insensitive, unwrap_or(0)); pill toggle state from `cfg.show_pill`.
-- `save()`: `cfg.language = ["Auto","English","Turkish"][sel].into(); cfg.show_pill = btn_checked(ID_SHOW_PILL);` next to `ui_size`.
-- Dialog text captured ONCE at `run()` entry into `let t = *lang::texts();`.
-
-Done when:
-- `cargo check --all-targets` warning-free.
-- `cargo test` all pass (>= 31 passing).
-- Manual smoke at 100% and 150% DPI: dialog opens, no clipping of Language row or Show pill row, Save/Cancel visible, tip wraps to same 2 lines, dialog fits 1080p; +104 px total growth (52 from M3 + 52 here) follows `s()` exactly.
-- Manual smoke: Language=Turkish + Show pill=off saved, dialog reopened, all labels Turkish, combobox shows Türkçe selected, pill toggle shows unchecked; Cancel reverts nothing.
-- Save with empty City still shows warning MessageBox in active language ("Şehir gerekli."), does NOT close dialog.
-
-## M7 — FEATURE B: App.rs pill gating + WM_TRAY left-click->forecast + terminology corrections in lang.rs + worst-case-length + UTF-16 round-trip tests
-
-Files: `src\app.rs` (build_widget gating, run_settings rebuild/drop, WM_TRAY WM_LBUTTONUP when show_pill=false), `src\lang.rs` (terminology corrections per SPEC §11), `src\ui\forecast.rs` (measurement test hook), `src\ui\widget.rs` (measurement test hook), tests.
-
-- `build_widget`: when `show_pill=false`, leave `self.widget=None`.
-- `run_settings` success arm: after `apply_config()`, if `show_pill` flipped, call `build_widget()` (constructs or drops).
-- `WM_TRAY` handler (app.rs:506-513): add `else if lparam.0 as u32 == WM_LBUTTONUP && !cfg.show_pill { toggle_forecast(); }`.
-- `lang::weather_description`: update TR arms per SPEC §11 table.
-- New tests:
-  - Worst-case length: measure longest TR `weather_description` and settings labels vs forecast header width (GDI+ `MeasureString`) and pill content-width; assert no overflow or report measured overflow.
-  - UTF-16 round-trip: `ç ğ ı İ ö ş ü` through `window::utf16z` + `gdip::encode_utf16` -> compare original.
-  - Pill gating: `show_pill=false` => `build_widget` leaves `None`; `pos_tick` no-ops; WM_TRAY left-click calls `toggle_forecast`.
+- Constants `PRECIP_BLUE/YELLOW/ORANGE/RED` (SPEC §1) + `pub fn precip_color(pct: i32) -> u32`
+  (clamp 0..100; <5 blue, 5-24 yellow, 25-49 orange, >=50 red).
+- Bar loop (forecast.rs:382-392) brushes `precip_color(pct)`; alpha ramp removed;
+  `%` label color unchanged (`PRECIP_TEXT`).
 
 Done when:
 - `cargo check --all-targets` warning-free.
-- `cargo test` >= 34 passing (31 + 3 new), 0 failed.
-- `cargo build --release` portable single exe, no new dep.
-- Manual eyeball: no English in TR mode (MANUAL).
-- Overflow report produced (text file or test output) for approval; no silent widening.
-- UTF-16 round-trip test passes for all 7 Turkish-specific chars.
+- `cargo test` **40 passed, 0 failed** (new `precip_color` boundary test: 0/4 blue,
+  5/24 yellow, 25/49 orange, 50/100 red, -5 blue, 120 red).
+- Manual smoke (record in LOG): open the graph with rainy hours — bars show
+  mixed yellow/orange/red by %; 0% hours draw no bar, "0%" label still blue;
+  old alpha-fade look gone.
+- Manual: no other graph element (line, points, grid, labels) changed.
 
----
+## MS3 — FEATURE B: bold graph text (T4 settings.rs + T6a app.rs minimal)
 
-## M8 — FEATURE C: GDI+ Layered Surface Primitives (PARGB + No Premultiply + ULW Error Log)
+Files: `src\ui\settings.rs` (toggle row), `src\app.rs` (one-line pass-through).
+T4 parallel with MS2's forecast task; T6a after T5 lands (needs the new
+`Forecast::new` signature).
 
-Files: `src\ui\gdip.rs` only.
+- settings.rs: `ID_GRAPH_BOLD=1016` self-labelled toggle row after show-pill
+  (Appearance card), `bold_sel`, load/save/`WM_COMMAND`/`WM_DRAWITEM`/relabel/
+  resize per SPEC §2.4; `CLIENT_H` 872 → 922.
+- forecast.rs part 2 (T5): `bold: bool` param on `Forecast::new`; label/status/precip
+  fonts take `STYLE_BOLD` iff bold (header stays bold).
+- app.rs (T6a): `toggle_forecast` passes `self.cfg.graph_text_bold`.
 
-- `LayeredSurface::new`: pass `stride = w * 4`, `PixelFormat32bppPARGB` (`0x000E_200B`) —
-  fix on-disk `stride = 0` / `0x0026_200A`. **Correct constant per `gdipluspixelformats.h`**:
-  index 11 + PAlpha bit; previous `0x000E_200A` (index 10 + PAlpha) was malformed ARGB
-  causing silent draw no-op → zero bits committed → invisible widget.
-- Drop `premultiplied: Cell<bool>` and **entire premultiply loop in `present()`** —
-  double-premultiply was collapsing capsule to near-black (hover 63% pure black).
-- `LayeredSurface::present(hwnd)`: pure ULW call — check BOOL return; on failure
-  `GetLastError()` → append `%LOCALAPPDATA%\WeatherPill\debug.log` (matches
-  `config::dir()` at `src/config.rs:116`, not `RustyWeatherPill`).
-  `timestamp ULW err=0x{:X}`; no new deps, no temporary probe code.
-- `Graphics::from_bitmap_antialias` unchanged (`TextRenderingHintAntiAliasGridFit`).
-- Keep `Bitmap::new` / `Graphics::from_bitmap` (solid-mode) untouched (forecast / settings).
+Done when:
+- `cargo check --all-targets` warning-free; `cargo test` **40 passed, 0 failed**
+  (no new tests; persistence is already covered by MS1's config test).
+- Manual: Settings → Appearance shows "Graph text bold"/"Grafik metni kalın" toggle
+  under the pill row; Save persists (settings.json gains `graph_text_bold`); dialog
+  at 100% and 150% DPI shows all rows + Save/Cancel + wrapped tip, nothing clipped.
+- Manual: toggle ON → Save → click pill → graph axis labels, status, precip % and
+  hour labels render bold (header was already bold); toggle OFF → next open regular.
+- Manual: live language switch (EN↔TR Save) relabels the bold button too, width
+  re-measured, no clipping.
+- Manual: old settings.json (backup pre-feature) loads, bold stays OFF.
+- Manual: popup open during settings Save keeps its fonts until reopened (accepted
+  activation model, SPEC §2.4).
+
+## MS4 — FEATURE C: 7-day forecast popup (T6b daily.rs+mod.rs, then T7 app.rs)
+
+Files: `src\ui\daily.rs` (new), `src\ui\mod.rs` (+`pub mod daily;`),
+`src\app.rs` (wiring; strictly after T6a — same file). Order: T6b may start as soon
+as T5 lands (needs `precip_color`); T7 last.
+
+- forecast.rs part 3 (T5): "7 days" button top-right (64×20, rounded, GRID fill /
+  AXIS border), header rect narrowed by 74 px, "°C" moved left of the button,
+  `down_in_btn` press+release hit-test posting `WM_DAILY_OPEN`, `IDC_HAND` cursor
+  over the button (SPEC §3.3).
+- daily.rs: full popup per SPEC §3.4 — fixed 500×260 layered toolwindow above the
+  graph, header "7-Day Forecast — {city}", 7 rows (Today / "Tue 30", localised
+  weather description, "5° / 11°", threshold-colored "%"), click/Esc closes,
+  `WM_DAILY_RESULT`/`WM_DAILY_CLOSED` = `WM_APP+14/+15` (13 is taken by
+  `WM_WIDGET_FULLSCREEN`).
+- app.rs (T7): `daily: Option<Box<Daily>>`, `open_daily()` (settings_open guard,
+  toggle semantics, anchor = live forecast → widget → default), three message arms,
+  daily cleared at all four graph-close sites (`WM_GRAPH_SIZE`, pill-off
+  `CMD_TOGGLE_PILL`, `WM_WIDGET_FULLSCREEN`, `exit`).
 
 Done when:
 - `cargo check --all-targets` warning-free.
-- `cargo test` all pass (existing tests untouched).
-- Existing solid-mode GDI+ signatures unchanged.
-
-## M9 — FEATURE C: Always-Invisible Pill Widget (Rest Alpha + Present-After-Move + Flush + Drag Smooth)
-
-Files: `src\ui\widget.rs`. Depends on M8.
-
-- **Fix A (rest capsule alpha)**: `render_buffer` fill `0x0100_0000` (alpha=1) — revert
-  on-disk `0xFF00_0000`.
-- **Fix B (construction present timing)**: `Widget::new`:
-  `resize_to_content` → `render_buffer` → `update_visibility` (→ `sync_position` →
-  `position_core` → sets `last_rect`) → **then** first `invalidate()` / `present()`.
-- **Fix C (reposition present)**: `position_core` after `MoveWindow` **immediately calls
-  `invalidate()`** so ULW content follows window.
-- **Fix D (drag present)**: `drag_to` after `last_rect` update calls
-  `position_core(false)` (no raise) then `invalidate()` — smooth drag, no 1 s tick wait.
-- **Fix E (GDI+ flush)**: `render_buffer` calls `GdipFlush(g)` after drawing, before
-  surface store.
-- **Remove premultiply call** in `render_buffer` (M8 Fix B).
-- `invalidate` → `LayeredSurface::present`; `paint`/`update_region` no-op.
-- Hover/drag/repos trigger re-render+present.
-
-Done when:
-- `cargo check --all-targets` warning-free; `cargo test` all pass.
-- Manual smoke (orchestrator screen-capture histograms): rest — transparent + text-color
-  cluster present over taskbar; hover — mean luminance UP (translucent white `0x4FFFFFFF`,
-  NOT black); drag persists content, smooth (no 1 s lag); forecast unchanged.
-- Click/drag whole capsule; clicks outside rounded corners pass through.
-
-## M10 — FEATURE C: App Wiring & Release Verification
-
-Files: `src\app.rs`. Depends on M9.
-
-- `build_widget()`: creates layered widget unconditionally; no config branch.
-- **No tray gate change** — `app.rs:545` `!cfg.show_pill` left intact (user: restore
-  previously working feature only).
-- No settings dialog / tray menu changes.
-
-Done when:
-- `cargo check --all-targets` warning-free; `cargo test` all pass (0 failures).
-- `cargo build --release` succeeds zero new deps.
-- Manual smoke (100% & 150% DPI): app starts, pill invisible bg + hover glow; no restart;
-  forecast works.
-- Manual smoke: pill left-click (anywhere capsule) opens forecast; tray left-click only
-  when `show_pill=false`.
-
----
-
-## M11 — SETTINGS: Save-stay-open + Live relabel + Show-pill button widen
-
-Files: `src\ui\settings.rs`, `src\ui\controls.rs`, `src\app.rs`. Depends on M10 (FEATURE C complete).
-
-- **Save-stay-open + Live relabel**:
-  - `Dialog` struct: add `label_hwnds: [HWND; 9]` (or `Vec<HWND>`) to store label HWNDs from `lbl()`.
-  - `lbl()`: store each created label HWND into `self.label_hwnds` by fixed index.
-  - `save()`: capture `old_cfg = self.host().cfg().clone()` BEFORE commit; read controls → commit to cfg → detect `lang_changed` → `lang::set(...)` → `self.host().apply_live(&old_cfg)` → `cfg.save()` → if `lang_changed` call `self.relabel_controls()` → **return early, no `finish(Ok)`**.
-  - `relabel_controls(&mut self)` (new): iterate `self.label_hwnds` → `controls::set_text(hwnd, new_text)`; buttons by ID (Save, Cancel, UI-size×3, Show-pill) → `SetWindowText` + `InvalidateRect`; language combo: `controls::combo_clear(hwnd)` + re-add 3 items from `lang::texts()` + restore selection; update `self.section_names` + `InvalidateRect` headers; `InvalidateRect(tip_rect)`.
-  - `ID_SAVE` handler unchanged (calls `self.save()`).
-  - `ID_CANCEL` / `WM_CLOSE` unchanged → `finish(Cancel)`.
-  - `WM_KEYDOWN` / `VK_ESCAPE` → `finish(Cancel)` added in `Dialog::message`.
-  - **SettingsHost trait**: add `fn apply_live(&mut self, old_cfg: &Settings);` — App implements: `lang::set(lang::resolve(&self.cfg.language))`; `self.apply_config()`; `if old_cfg.show_pill != self.cfg.show_pill { self.build_widget(); }`; `if old_cfg.city != self.cfg.city { self.fetch_weather(true); }`.
-  - `app.rs run_settings()`: **remove** `if result == SettingsResult::Ok` block (L417-428) and `orig` clone (L415); keep timer re-arm + widget resume (L429-435). Live apply + relabel already happened in Save.
-
-- **Show-pill button widen** (not wrap):
-  - In `build()`: measure `lbl_show_pill` text at current font+DPI via `controls::measure_text_at_dpi()`, add 24px padding, clamp to `CLIENT_W - CTRL_X - M`, pass calculated width to `btn_at`. Height stays 32.
-  - `controls.rs`: new `measure_text_at_dpi(font: HFONT, text: &str, dpi: u32) -> i32` using `GetTextExtentPoint32` (or `DrawText DT_CALCRECT`).
-  - `controls.rs`: new `combo_clear(hwnd: HWND)` — `SendMessageW(hwnd, CB_RESETCONTENT, 0, 0)`.
-  - `draw_button` unchanged (no `wrap` param, no `DT_WORDBREAK`).
-  - `CLIENT_H` **unchanged at 872** (no height growth).
-
-- **Language combo**: Live relabel now implemented (see `relabel_controls`).
-
-Done when:
-- `cargo check --all-targets` warning-free; `cargo test` all pass (35+ target).
-- Manual: Save stays open; values persist across reopen; post-Save unsaved edit discarded by Cancel; **Live relabel**: English→Turkish Save → all labels/buttons/combos/tip instantly Turkish, edit contents preserved, selections preserved, focus preserved.
-- TR "Görev çubuğunda pili göster" fully visible in widened button, no clipping at 100%/125%/150% DPI.
-- EN "Show pill in taskbar" in measured-width button (wider than before but reasonable, not absurd).
-- Pill toggle works; Esc closes as Cancel; live apply on language/pill/city; DPI 100%/150% dialog fits.
-- Gates: `cargo check --all-targets` warning-free; `cargo test` >= 35 passing, 0 failed; `cargo build --release` OK.
+- `cargo test` **41 passed, 0 failed** (new daily.rs test: row-0 label is
+  Today/Bugün, later rows "Tue 30"-style weekday+day; locks the weekday mapping via
+  `Date::new(2026,12,29).weekday() == 2` (Tuesday) and the
+  Sun..Sat → `day_sun..day_sat` array).
+- Manual: with the graph open and loaded, click "7 days" → popup appears **above**
+  the graph, header shows title + city, 7 rows with real data; precip % text colors
+  match the graph bars' thresholds for the same values.
+- Manual: click anywhere in the daily popup or press Esc → only it closes; the
+  graph stays. Click "7 days" again → it reopens (fresh fetch, brief loading).
+- Manual: click "7 days" twice quickly → popup opens then closes; never two popups.
+- Manual: close the graph (click body / pill toggle / hide pill via menu / fullscreen
+  app over the pill) → the daily popup closes with it.
+- Manual: kill the network (or set an invalid city), open daily → "No forecast
+  available"/"Tahmin yok" centered; recover by retrying after restoring the network.
+- Manual: button click while the graph shows "Loading forecast..." does nothing
+  (button is not drawn in the empty state and the hit-test is suppressed).
+- `cargo build --release` succeeds; Cargo.toml unchanged (no new deps — gate).

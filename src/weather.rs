@@ -11,6 +11,7 @@ use std::sync::Mutex;
 pub const ERR_TEXT: &str = "Err";
 const CACHE_MINUTES: f64 = 45.0;
 const HOURLY_COUNT: usize = 12;
+pub const DAILY_COUNT: usize = 7;
 
 #[derive(Debug, Clone)]
 pub struct WeatherInfo {
@@ -49,6 +50,61 @@ impl HourlyEntry {
     pub fn day_time(&self) -> i64 {
         self.rd * 3600 + self.hour as i64 * 60 + self.minute as i64
     }
+}
+
+// --- Daily 7-day forecast (SPEC §3.1) ---
+
+/// One daily point (Open-Meteo `daily`, city-local dates from `daily.time`).
+#[derive(Debug, Clone)]
+pub struct DailyEntry {
+    pub rd: i64,          // Rata Die of the date (datetime.rs Date::to_rd)
+    pub code: i32,        // WMO weather code
+    pub t_max: f64,       // °C
+    pub t_min: f64,       // °C
+    pub precip_pct: i32,  // % max probability; null parses as 0
+}
+
+/// Parse the `daily` block of a forecast-response JSON into at most `DAILY_COUNT`
+/// entries (tolerant per-index: day missing either temp or unparseable date is skipped).
+fn daily_from_json(root: &serde_json::Value) -> Vec<DailyEntry> {
+    let Some(daily) = root.get("daily").and_then(|d| d.as_object()) else { return Vec::new() };
+    let Some(times) = daily.get("time").and_then(|t| t.as_array()) else { return Vec::new() };
+    let Some(codes) = daily.get("weather_code").and_then(|c| c.as_array()) else { return Vec::new() };
+    let maxs = daily.get("temperature_2m_max").and_then(|t| t.as_array());
+    let mins = daily.get("temperature_2m_min").and_then(|t| t.as_array());
+    let precips = daily.get("precipitation_probability_max").and_then(|p| p.as_array());
+
+    let mut list = Vec::new();
+    for (i, t) in times.iter().enumerate() {
+        if list.len() >= DAILY_COUNT {
+            break;
+        }
+        let Some(date) = t.as_str() else { continue };
+        let parts: Vec<&str> = date.split('-').collect();
+        if parts.len() != 3 {
+            continue;
+        }
+        let (Ok(y), Ok(mo), Ok(da)) = (
+            parts[0].parse::<i32>(),
+            parts[1].parse::<u32>(),
+            parts[2].parse::<u32>(),
+        ) else { continue };
+        let Some(code) = codes.get(i).and_then(|c| c.as_i64()).map(|c| c as i32) else { continue };
+        let Some(t_max) = maxs.and_then(|m| m.get(i)).and_then(|v| v.as_f64()) else { continue };
+        let Some(t_min) = mins.and_then(|m| m.get(i)).and_then(|v| v.as_f64()) else { continue };
+        let precip_pct = precips
+            .and_then(|p| p.get(i))
+            .map(|v| v.as_i64().unwrap_or(0) as i32)
+            .unwrap_or(0);
+        list.push(DailyEntry {
+            rd: Date::new(y, mo, da).to_rd(),
+            code,
+            t_max,
+            t_min,
+            precip_pct,
+        });
+    }
+    list
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -275,6 +331,19 @@ impl Client {
         list
     }
 
+    /// Next 7 city-local days: weather code, min/max temperature, max precip probability.
+    pub fn get_daily(&self, city: &str) -> Vec<DailyEntry> {
+        let Some(geo) = self.resolve_city(city) else { return Vec::new() };
+
+        let url = format!(
+            "https://api.open-meteo.com/v1/forecast?latitude={}&longitude={}&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=7&timezone=auto",
+            fmt_coord(geo.lat), fmt_coord(geo.lon)
+        );
+        let Some(resp) = net::get_string(&url) else { return Vec::new() };
+        let Ok(root) = serde_json::from_str::<serde_json::Value>(&resp) else { return Vec::new() };
+        daily_from_json(&root)
+    }
+
     /// Geocode via Open-Meteo, reusing coords while the city is unchanged.
     fn resolve_city(&self, city: &str) -> Option<Geo> {
         {
@@ -430,5 +499,86 @@ mod tests {
         assert_eq!(uri_escape("São Paulo"), "S%C3%A3o%20Paulo");
         assert_eq!(uri_escape("A-B_C.~d1"), "A-B_C.~d1");
         assert_eq!(uri_escape("münchen"), "m%C3%BCnchen");
+    }
+
+    // --- Daily 7-day forecast (SPEC §3.1) ---
+
+    /// Verified live response (2026-12-29, Istanbul 41.01384,28.94966) — literal fixture.
+    const CANNED_DAILY: &str = r#"{"latitude":41.02444,"longitude":28.940546,"generationtime_ms":0.16033649444580078,"utc_offset_seconds":10800,"timezone":"Europe/Istanbul","timezone_abbreviation":"GMT+3","elevation":32.0,"daily_units":{"time":"iso8601","weather_code":"wmo code","temperature_2m_max":"°C","temperature_2m_min":"°C","precipitation_probability_max":"%"},"daily":{"time":["2026-12-29","2026-12-30","2026-12-31","2027-01-01","2027-01-02","2027-01-03","2027-01-04"],"weather_code":[61,2,3,3,3,3,3],"temperature_2m_max":[10.3,10.3,11.1,14.1,15.0,15.7,16.2],"temperature_2m_min":[5.1,6.4,5.4,7.7,12.4,11.7,11.1],"precipitation_probability_max":[100,0,0,1,20,3,36]}}"#;
+
+    #[test]
+    fn daily_parses_canned_istanbul_payload() {
+        let root: serde_json::Value = serde_json::from_str(CANNED_DAILY).unwrap();
+        let days = daily_from_json(&root);
+        assert_eq!(days.len(), 7);
+
+        let expected_dates = [
+            (2026, 12, 29), (2026, 12, 30), (2026, 12, 31), (2027, 1, 1),
+            (2027, 1, 2), (2027, 1, 3), (2027, 1, 4),
+        ];
+        let expected_codes = [61, 2, 3, 3, 3, 3, 3];
+        let expected_max = [10.3, 10.3, 11.1, 14.1, 15.0, 15.7, 16.2];
+        let expected_min = [5.1, 6.4, 5.4, 7.7, 12.4, 11.7, 11.1];
+        let expected_precip = [100, 0, 0, 1, 20, 3, 36];
+
+        for (i, d) in days.iter().enumerate() {
+            let (y, mo, da) = expected_dates[i];
+            assert_eq!(d.rd, Date::new(y, mo, da).to_rd(), "rd of day {i}");
+            assert_eq!(d.code, expected_codes[i], "code of day {i}");
+            assert!((d.t_max - expected_max[i]).abs() < 1e-9, "t_max of day {i}");
+            assert!((d.t_min - expected_min[i]).abs() < 1e-9, "t_min of day {i}");
+            assert_eq!(d.precip_pct, expected_precip[i], "precip of day {i}");
+        }
+        // First-day spot check per SPEC: rd 2026-12-29, code 61, 10.3/5.1/100.
+        assert_eq!(days[0].rd, Date::new(2026, 12, 29).to_rd());
+        assert_eq!(days[0].code, 61);
+        assert!((days[0].t_max - 10.3).abs() < 1e-9);
+        assert!((days[0].t_min - 5.1).abs() < 1e-9);
+        assert_eq!(days[0].precip_pct, 100);
+    }
+
+    #[test]
+    fn daily_null_precip_and_missing_temp_skip() {
+        let root = serde_json::json!({
+            "daily": {
+                "time": ["2026-12-29", "2026-12-30", "2026-12-31", "not-a-date"],
+                "weather_code": [61, 2, 3, 4],
+                "temperature_2m_max": [10.3, null, 11.1, 12.0],
+                "temperature_2m_min": [5.1, 6.4, 6.0, 9.0],
+                "precipitation_probability_max": [null, 0, 5, 40],
+            }
+        });
+        let days = daily_from_json(&root);
+        // Day 2 (2026-12-30) skipped — missing t_max; day 4 skipped — unparseable date.
+        assert_eq!(days.len(), 2);
+        assert_eq!(days[0].rd, Date::new(2026, 12, 29).to_rd());
+        assert_eq!(days[0].code, 61);
+        assert!((days[0].t_max - 10.3).abs() < 1e-9);
+        assert!((days[0].t_min - 5.1).abs() < 1e-9);
+        assert_eq!(days[0].precip_pct, 0);      // null -> 0
+        assert_eq!(days[1].rd, Date::new(2026, 12, 31).to_rd());
+        assert_eq!(days[1].code, 3);
+        assert!((days[1].t_max - 11.1).abs() < 1e-9);
+        assert_eq!(days[1].precip_pct, 5);      // explicit value kept
+    }
+
+    #[test]
+    fn daily_missing_daily_or_required_arrays_returns_empty() {
+        assert!(daily_from_json(&serde_json::json!({})).is_empty());
+        assert!(daily_from_json(&serde_json::json!({"daily": {}})).is_empty());
+        assert!(daily_from_json(&serde_json::json!({"daily": {"time": ["2026-12-29"]}})).is_empty());
+        assert!(daily_from_json(&serde_json::json!({
+            "daily": {"time": ["2026-12-29"], "weather_code": [61]}
+        })).is_empty());
+        // Both temperatures missing -> every day skipped, empty vec.
+        assert!(daily_from_json(&serde_json::json!({
+            "daily": {
+                "time": ["2026-12-29"],
+                "weather_code": [61],
+                "temperature_2m_max": [null],
+                "temperature_2m_min": [null],
+                "precipitation_probability_max": [10]
+            }
+        })).is_empty());
     }
 }

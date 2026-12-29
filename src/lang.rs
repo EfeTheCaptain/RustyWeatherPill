@@ -60,6 +60,17 @@ pub struct Texts {
     pub wd_snow_showers: &'static str,
     pub wd_thunder: &'static str,
     pub wd_thunder_hail: &'static str,
+    pub lbl_graph_bold: &'static str,
+    pub btn_7day: &'static str,
+    pub daily_title: &'static str,
+    pub today: &'static str,
+    pub day_mon: &'static str,
+    pub day_tue: &'static str,
+    pub day_wed: &'static str,
+    pub day_thu: &'static str,
+    pub day_fri: &'static str,
+    pub day_sat: &'static str,
+    pub day_sun: &'static str,
 }
 
 pub const EN: Texts = Texts {
@@ -111,6 +122,17 @@ pub const EN: Texts = Texts {
     wd_snow_showers: "Snow showers",
     wd_thunder: "Thunderstorm",
     wd_thunder_hail: "Thunderstorm with hail",
+    lbl_graph_bold: "Graph text bold",
+    btn_7day: "7 days",
+    daily_title: "7-Day Forecast",
+    today: "Today",
+    day_mon: "Mon",
+    day_tue: "Tue",
+    day_wed: "Wed",
+    day_thu: "Thu",
+    day_fri: "Fri",
+    day_sat: "Sat",
+    day_sun: "Sun",
 };
 
 pub const TR: Texts = Texts {
@@ -162,6 +184,17 @@ pub const TR: Texts = Texts {
     wd_snow_showers: "Kar sağanağı",
     wd_thunder: "Gök gürültülü fırtına",
     wd_thunder_hail: "Dolu yağışlı fırtına",
+    lbl_graph_bold: "Grafik metni kalın",
+    btn_7day: "7 gün",
+    daily_title: "7 Günlük Tahmin",
+    today: "Bugün",
+    day_mon: "Pzt",
+    day_tue: "Sal",
+    day_wed: "Çar",
+    day_thu: "Per",
+    day_fri: "Cum",
+    day_sat: "Cmt",
+    day_sun: "Paz",
 };
 
 static LANG: Mutex<Lang> = Mutex::new(Lang::En);
@@ -342,6 +375,43 @@ mod tests {
         assert!(!TR.wd_rain_showers.is_empty());
         assert!(!TR.wd_snow_showers.is_empty());
         assert!(!TR.wd_thunder.is_empty());
+        assert!(!TR.lbl_graph_bold.is_empty());
+        assert!(!TR.btn_7day.is_empty());
+        assert!(!TR.daily_title.is_empty());
+        assert!(!TR.today.is_empty());
+        assert!(!TR.day_mon.is_empty());
+        assert!(!TR.day_tue.is_empty());
+        assert!(!TR.day_wed.is_empty());
+        assert!(!TR.day_thu.is_empty());
+        assert!(!TR.day_fri.is_empty());
+        assert!(!TR.day_sat.is_empty());
+        assert!(!TR.day_sun.is_empty());
+    }
+
+    #[test]
+    fn new_fields_non_empty_in_both_en_and_tr() {
+        assert!(!EN.lbl_graph_bold.is_empty());
+        assert!(!EN.btn_7day.is_empty());
+        assert!(!EN.daily_title.is_empty());
+        assert!(!EN.today.is_empty());
+        assert!(!EN.day_mon.is_empty());
+        assert!(!EN.day_tue.is_empty());
+        assert!(!EN.day_wed.is_empty());
+        assert!(!EN.day_thu.is_empty());
+        assert!(!EN.day_fri.is_empty());
+        assert!(!EN.day_sat.is_empty());
+        assert!(!EN.day_sun.is_empty());
+        assert!(!TR.lbl_graph_bold.is_empty());
+        assert!(!TR.btn_7day.is_empty());
+        assert!(!TR.daily_title.is_empty());
+        assert!(!TR.today.is_empty());
+        assert!(!TR.day_mon.is_empty());
+        assert!(!TR.day_tue.is_empty());
+        assert!(!TR.day_wed.is_empty());
+        assert!(!TR.day_thu.is_empty());
+        assert!(!TR.day_fri.is_empty());
+        assert!(!TR.day_sat.is_empty());
+        assert!(!TR.day_sun.is_empty());
     }
 
     #[test]

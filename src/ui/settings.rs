@@ -56,7 +56,7 @@ const OFFSET_W: i32 = 80;
 const BTN_W: i32 = 128;
 const BTN_H: i32 = 36;
 const CLIENT_W: i32 = 585;
-const CLIENT_H: i32 = 872;
+const CLIENT_H: i32 = 922;
 
 const ID_SAVE: i32 = 1001;
 const ID_CANCEL: i32 = 1002;
@@ -71,6 +71,7 @@ const ID_UI_MEDIUM: i32 = 1012;
 const ID_UI_LARGE: i32 = 1013;
 const ID_LANGUAGE: i32 = 1014;
 const ID_SHOW_PILL: i32 = 1015;
+const ID_GRAPH_BOLD: i32 = 1016;
 
 const GRAPH_SCALES: [f32; 7] = [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
 const UI_SIZES: [&str; 3] = ["Small", "Medium", "Large"];
@@ -90,6 +91,7 @@ struct Dialog {
     fonts: Vec<String>,
     ui_size_sel: usize,
     show_pill_sel: bool,
+    bold_sel: bool,
     label_hwnds: Vec<HWND>,
 }
 
@@ -122,6 +124,7 @@ pub fn run(host: &mut dyn SettingsHost) -> SettingsResult {
         fonts: controls::font_families(),
         ui_size_sel: 1,
         show_pill_sel: false,
+        bold_sel: false,
         label_hwnds: Vec::new(),
     });
 
@@ -366,6 +369,14 @@ impl Dialog {
         ) + 24)
             .clamp(0, CLIENT_W - CTRL_X - M);
         self.btn_at(ID_SHOW_PILL, lang::texts().lbl_show_pill, CTRL_X, y, pill_w, 32);
+        // graph text bold: same self-labelled toggle pattern, placed after the pill row.
+        let bold_w = (controls::measure_text_at_dpi(
+            self.font,
+            lang::texts().lbl_graph_bold,
+            (96.0 * self.scale) as u32,
+        ) + 24)
+            .clamp(0, CLIENT_W - CTRL_X - M);
+        self.btn_at(ID_GRAPH_BOLD, lang::texts().lbl_graph_bold, CTRL_X, y, bold_w, 32);
         let card_bottom = y + 32 + bottom_pad;
         y = card_bottom + self.s(section_gap);
         self.section_cards[2] = RECT { left: card_left, top: card_top, right: card_right, bottom: card_bottom };
@@ -414,6 +425,7 @@ impl Dialog {
             .unwrap_or(0);
         controls::combo_set(item(ID_LANGUAGE), lang_i as i32);
         self.show_pill_sel = cfg.show_pill;
+        self.bold_sel = cfg.graph_text_bold;
     }
 
     // --- commit ---
@@ -468,6 +480,7 @@ impl Dialog {
             .to_string();
 
         let show_pill = self.show_pill_sel;
+        let bold = self.bold_sel;
 
         // Also refresh the font family's textual fallback when the combo lists it oddly.
         let cfg = self.host().cfg();
@@ -481,6 +494,7 @@ impl Dialog {
         cfg.graph_w = graph_w;
         cfg.graph_h = graph_h;
         cfg.show_pill = show_pill;
+        cfg.graph_text_bold = bold;
         cfg.sanitize();
         let lang_changed = lang::resolve(&cfg.language) != was_lang;
         self.host().apply_live(&old_cfg);
@@ -512,6 +526,7 @@ impl Dialog {
             (ID_UI_MEDIUM, t.medium),
             (ID_UI_LARGE, t.large),
             (ID_SHOW_PILL, t.lbl_show_pill),
+            (ID_GRAPH_BOLD, t.lbl_graph_bold),
         ] {
             let h = self.item(id);
             controls::set_text(h, s);
@@ -527,21 +542,18 @@ impl Dialog {
         controls::combo_add(lang_h, t.combo_turkish);
         controls::combo_set(lang_h, sel);
         self.resize_show_pill();
+        self.resize_self_labelled(ID_GRAPH_BOLD, lang::texts().lbl_graph_bold);
         unsafe {
             let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(self.hwnd), None, true);
         }
     }
 
-    fn resize_show_pill(&mut self) {
-        let h = self.item(ID_SHOW_PILL);
+    fn resize_self_labelled(&mut self, id: i32, text: &str) {
+        let h = self.item(id);
         if h.is_invalid() {
             return;
         }
-        let w = (controls::measure_text_at_dpi(
-            self.font,
-            lang::texts().lbl_show_pill,
-            (96.0 * self.scale) as u32,
-        ) + 24)
+        let w = (controls::measure_text_at_dpi(self.font, text, (96.0 * self.scale) as u32) + 24)
             .clamp(0, CLIENT_W - CTRL_X - M);
         unsafe {
             let mut r = RECT::default();
@@ -552,6 +564,10 @@ impl Dialog {
             let _ = ScreenToClient(self.hwnd, &mut pt);
             let _ = MoveWindow(h, pt.x, pt.y, self.s(w), self.s(32), true);
         }
+    }
+
+    fn resize_show_pill(&mut self) {
+        self.resize_self_labelled(ID_SHOW_PILL, lang::texts().lbl_show_pill);
     }
 
     fn item(&self, id: i32) -> HWND {
@@ -709,8 +725,13 @@ impl WindowHandler for Dialog {
                 let id = dis.CtlID as i32;
                 let kind = if id == ID_SAVE {
                     ButtonKind::Accent
-                } else if id == ID_SHOW_PILL {
-                    if self.show_pill_sel {
+                } else if id == ID_SHOW_PILL || id == ID_GRAPH_BOLD {
+                    let on = if id == ID_SHOW_PILL {
+                        self.show_pill_sel
+                    } else {
+                        self.bold_sel
+                    };
+                    if on {
                         ButtonKind::Accent
                     } else {
                         ButtonKind::Normal
@@ -731,17 +752,21 @@ impl WindowHandler for Dialog {
                 };
                 let text = controls::get_text(dis.hwndItem);
                 let is_primary = id == ID_SAVE;
-                let is_selected = if id == ID_SHOW_PILL {
-                    self.show_pill_sel
-                } else {
-                    matches!(id, ID_UI_SMALL | ID_UI_MEDIUM | ID_UI_LARGE) && {
-                        let idx = match id {
-                            ID_UI_SMALL => 0,
-                            ID_UI_MEDIUM => 1,
-                            _ => 2,
-                        };
-                        idx == self.ui_size_sel
+                let is_selected = if id == ID_SHOW_PILL || id == ID_GRAPH_BOLD {
+                    if id == ID_SHOW_PILL {
+                        self.show_pill_sel
+                    } else {
+                        self.bold_sel
                     }
+                } else if id == ID_UI_SMALL || id == ID_UI_MEDIUM || id == ID_UI_LARGE {
+                    let idx = match id {
+                        ID_UI_SMALL => 0,
+                        ID_UI_MEDIUM => 1,
+                        _ => 2,
+                    };
+                    idx == self.ui_size_sel
+                } else {
+                    false
                 };
                 controls::draw_button(dis, &text, self.font, kind, false, is_primary, is_selected);
                 Some(LRESULT(1))
@@ -779,6 +804,12 @@ impl WindowHandler for Dialog {
                         self.show_pill_sel = !self.show_pill_sel;
                         unsafe {
                             let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(self.item(ID_SHOW_PILL)), None, false);
+                        }
+                    }
+                    ID_GRAPH_BOLD => {
+                        self.bold_sel = !self.bold_sel;
+                        unsafe {
+                            let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(self.item(ID_GRAPH_BOLD)), None, false);
                         }
                     }
                     _ => {}

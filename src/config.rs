@@ -46,6 +46,7 @@ pub struct Settings {
     pub monitor_device_name: Option<String>,
     pub graph_w: i32,
     pub graph_h: i32,
+    pub graph_text_bold: bool,
 }
 
 impl Default for Settings {
@@ -65,6 +66,7 @@ impl Default for Settings {
             monitor_device_name: None,
             graph_w: 0,
             graph_h: 0,
+            graph_text_bold: false,
         }
     }
 }
@@ -177,6 +179,8 @@ mod tests {
         assert_eq!(s.show_pill, true);
         // A settings.json without a `language` key loads as the default.
         assert_eq!(s.language, "Auto");
+        // A settings.json without a `graph_text_bold` key loads as the default (false).
+        assert_eq!(s.graph_text_bold, false);
     }
 
     #[test]
@@ -190,6 +194,19 @@ mod tests {
         // No key at all yields the default (true).
         let missing_s: Settings = serde_json::from_str("{}").unwrap();
         assert_eq!(missing_s.show_pill, true);
+    }
+
+    #[test]
+    fn graph_text_bold_default_round_trip() {
+        // No key at all yields the default (false).
+        let missing_s: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing_s.graph_text_bold, false);
+        // An explicit `true` survives a serialize -> deserialize round trip.
+        let mut s = Settings::default();
+        s.graph_text_bold = true;
+        let json = serde_json::to_string(&s).unwrap();
+        let s2: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(s2.graph_text_bold, true);
     }
 
     #[test]
