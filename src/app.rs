@@ -5,14 +5,15 @@
 
 use crate::config::Settings;
 use crate::lang;
-use crate::ui::forecast::{Forecast, WM_FORECAST_RESULT, WM_GRAPH_SIZE};
+use crate::ui::daily::{Daily, WM_DAILY_CLOSED, WM_DAILY_RESULT};
+use crate::ui::forecast::{Forecast, WM_DAILY_OPEN, WM_FORECAST_RESULT, WM_GRAPH_SIZE};
 use crate::ui::icon::{TrayIcon, WM_TRAY};
 use crate::ui::settings::{self, SettingsHost};
 use crate::ui::theme;
 use crate::ui::weather_icons::{self, WeatherIcon};
 use crate::ui::widget::{Widget, WM_WIDGET_CLICK, WM_WIDGET_FULLSCREEN, WM_WIDGET_MENU, WM_WIDGET_MOVED};
 use crate::ui::window::{self, WindowHandler};
-use crate::weather::{Client, WeatherInfo};
+use crate::weather::{Client, DailyEntry, WeatherInfo};
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -67,6 +68,7 @@ pub struct App {
     retry_pending: bool,
     settings_open: bool,
     forecast: Option<Box<Forecast>>,
+    daily: Option<Box<Daily>>,
     taskbar_created_msg: u32,
 }
 
@@ -96,6 +98,7 @@ impl App {
             retry_pending: false,
             settings_open: false,
             forecast: None,
+            daily: None,
             taskbar_created_msg: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
         });
         let app = Box::leak(app); // lives for the process; freed by the OS at exit
@@ -179,6 +182,35 @@ impl App {
             gh,
         );
         self.forecast = Some(f);
+    }
+
+    /// 7-day popup toggle: opened from the graph's "7 days" button. Guarded while
+    /// settings are open (the nested settings loop still dispatches popup clicks).
+    fn open_daily(&mut self) {
+        if self.settings_open {
+            return;
+        }
+        if let Some(d) = &mut self.daily {
+            if d.alive() {
+                d.close();
+                return;
+            }
+        }
+        self.daily = None;
+        let anchor = self
+            .forecast
+            .as_ref()
+            .filter(|f| f.alive())
+            .map(|f| f.hwnd)
+            .or_else(|| self.widget.as_ref().map(|w| w.hwnd))
+            .unwrap_or_default();
+        self.daily = Some(Daily::new(
+            self.hwnd,
+            anchor,
+            &self.cfg.city,
+            self.cfg.graph_text_bold,
+            self.client.clone(),
+        ));
     }
 
     fn fetch_weather(&mut self, force: bool) {
@@ -390,6 +422,7 @@ impl App {
                         }
                     }
                     self.forecast = None;
+                    self.daily = None;
                 }
                 self.cfg.sanitize();
                 self.cfg.save();
@@ -454,6 +487,7 @@ impl App {
             let _ = KillTimer(Some(self.hwnd), TIMER_RETRY);
         }
         self.forecast = None; // Widget/Forecast Drop destroys the windows
+        self.daily = None;
         self.widget = None;
         if let Some(tray) = &mut self.tray {
             tray.remove();
@@ -518,6 +552,24 @@ impl WindowHandler for App {
                         f.set_hours(*hours);
                     }
                 }
+                Some(LRESULT(0))
+            }
+            WM_DAILY_OPEN => {
+                self.open_daily();
+                Some(LRESULT(0))
+            }
+            WM_DAILY_RESULT => {
+                // The daily window died before the worker finished: free the payload, skip the paint.
+                let days = unsafe { Box::from_raw(lparam.0 as *mut Vec<DailyEntry>) };
+                if let Some(d) = &mut self.daily {
+                    if d.alive() {
+                        d.set_days(*days);
+                    }
+                }
+                Some(LRESULT(0))
+            }
+            WM_DAILY_CLOSED => {
+                self.daily = None;
                 Some(LRESULT(0))
             }
             WM_GRAPH_SIZE => {
