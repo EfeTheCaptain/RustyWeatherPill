@@ -18,7 +18,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, GetCursorPos, IsWindow, LoadCursorW, PostMessageW,
     SendMessageW, SetCursor, SetForegroundWindow, SetLayeredWindowAttributes, ShowWindow,
-    HTBOTTOMRIGHT, HTCLIENT, IDC_ARROW, IDC_SIZENWSE, LWA_ALPHA, MINMAXINFO, SW_SHOW,
+    HTBOTTOMRIGHT, HTCLIENT, IDC_ARROW, IDC_HAND, IDC_SIZENWSE, LWA_ALPHA, MINMAXINFO, SW_SHOW,
     WM_CLOSE, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_NCLBUTTONDOWN, WM_PAINT, WM_SETCURSOR, WM_SIZE,
     WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WM_APP,
@@ -29,10 +29,14 @@ use windows::core::w;
 pub const WM_GRAPH_SIZE: u32 = WM_APP + 11;
 /// Posted by the hourly-fetch worker; a Box<Vec<HourlyEntry>> rides in lparam.
 pub const WM_FORECAST_RESULT: u32 = WM_APP + 12;
+/// Posted to the app window when the graph's "7 days" button is clicked.
+pub const WM_DAILY_OPEN: u32 = WM_APP + 16;
 
 const PRECIP_BAND_HEIGHT: i32 = 30;
 const LABEL_HEIGHT: i32 = 16;
 const GRIP_SIZE_PX: i32 = 26;
+const DAILY_BTN_W: i32 = 64;
+const DAILY_BTN_H: i32 = 20;
 const MIN_W: i32 = 320;
 const MIN_H: i32 = 190;
 
@@ -45,6 +49,26 @@ const TEMP_LINE: u32 = 0xFF_78_BE_FF;
 const PRECIP_TEXT: u32 = 0xFF_6E_AA_FF;
 const POINT_COLOR: u32 = 0xFF_D7_E6_FA;
 
+const PRECIP_BLUE: u32   = 0xFF_5A_A0_FF; // same RGB as today's bar (90,160,255), alpha 255
+const PRECIP_YELLOW: u32 = 0xFF_FF_C1_07; // amber
+const PRECIP_ORANGE: u32 = 0xFF_FF_8C_00; // dark orange
+const PRECIP_RED: u32    = 0xFF_F4_43_36; // red 500
+
+/// Threshold color for a precipitation percentage: <5 blue, 5-24 yellow,
+/// 25-49 orange, >=50 red. Input clamped to 0..100.
+pub fn precip_color(pct: i32) -> u32 {
+    let pct = pct.clamp(0, 100);
+    if pct < 5 {
+        PRECIP_BLUE
+    } else if pct < 25 {
+        PRECIP_YELLOW
+    } else if pct < 50 {
+        PRECIP_ORANGE
+    } else {
+        PRECIP_RED
+    }
+}
+
 pub struct Forecast {
     pub hwnd: HWND,
     app_hwnd: HWND,
@@ -54,6 +78,7 @@ pub struct Forecast {
     hours: Vec<HourlyEntry>,
     status: String,
     down_in_grip: bool,
+    down_in_btn: bool,
     font_header: Font,
     font_label: Font,
     font_status: Font,
@@ -70,10 +95,12 @@ impl Forecast {
         owner_hwnd: HWND,
         city: &str,
         weather_desc: &str,
+        bold: bool,
         client: Arc<Client>,
         w: i32,
         h: i32,
     ) -> Box<Self> {
+        let font_style = if bold { gdip::STYLE_BOLD } else { gdip::STYLE_REGULAR };
         let mut boxx = Box::new(Self {
             hwnd: HWND::default(),
             app_hwnd,
@@ -83,10 +110,11 @@ impl Forecast {
             hours: Vec::new(),
             status: lang::texts().loading_forecast.into(),
             down_in_grip: false,
+            down_in_btn: false,
             font_header: Font::new_pt("Segoe UI", 8.5, gdip::STYLE_BOLD),
-            font_label: Font::new_pt("Segoe UI", 7.5, gdip::STYLE_REGULAR),
-            font_status: Font::new_pt("Segoe UI", 9.0, gdip::STYLE_REGULAR),
-            font_precip: Font::new_pt("Segoe UI", 7.0, gdip::STYLE_REGULAR),
+            font_label: Font::new_pt("Segoe UI", 7.5, font_style),
+            font_status: Font::new_pt("Segoe UI", 9.0, font_style),
+            font_precip: Font::new_pt("Segoe UI", 7.0, font_style),
             fmt: StringFormat::new(gdip::ALIGN_NEAR, gdip::ALIGN_NEAR),
             dpi: 96.0,
             buffer: None,
@@ -173,6 +201,16 @@ impl Forecast {
         let cw = self.client_w() as f32;
         let ch = self.client_h() as f32;
         x >= cw - GRIP_SIZE_PX as f32 && y >= ch - GRIP_SIZE_PX as f32 && x > 0.0 && y > 0.0
+    }
+
+    fn daily_btn_rect(&self) -> (f32, f32, f32, f32) {
+        let cw = self.client_w() as f32;
+        (cw - DAILY_BTN_W as f32 - 8.0, 4.0, DAILY_BTN_W as f32, DAILY_BTN_H as f32)
+    }
+
+    fn in_daily_btn(&self, x: f32, y: f32) -> bool {
+        let (x0, y0, w, h) = self.daily_btn_rect();
+        x >= x0 && x < x0 + w && y >= y0 && y < y0 + h
     }
 
     fn client_rect(&self) -> RECT {
@@ -305,9 +343,21 @@ impl Forecast {
         let header_brush = SolidBrush::new(LABEL_COLOR);
         let header = format!("{} — {} - {}", self.weather_desc, lang::texts().next_12_hours, self.city);
         let header_fmt = StringFormat::new(gdip::ALIGN_NEAR, gdip::ALIGN_CENTER);
-        g.draw_string(&header, &self.font_header, &header_brush, gdip::rectf(plot_l, 5.0, plot_w, 20.0), &header_fmt);
+        g.draw_string(&header, &self.font_header, &header_brush, gdip::rectf(plot_l, 5.0, plot_w - DAILY_BTN_W as f32 - 10.0, 20.0), &header_fmt);
         let (uw, uh) = measure.measure_string("°C", &self.font_label);
-        g.draw_string("°C", &self.font_label, &header_brush, gdip::rectf(cw - uw - 8.0, 6.0, uw + 2.0, uh), &self.fmt);
+        g.draw_string("°C", &self.font_label, &header_brush, gdip::rectf(cw - DAILY_BTN_W as f32 - 10.0 - uw, 6.0, uw + 2.0, uh), &self.fmt);
+
+        // 7-day button (top-right; drawn only in the data state)
+        if !self.hours.is_empty() {
+            let (bx, by, bw, bh) = self.daily_btn_rect();
+            let btn_r = gdip::rectf(bx, by, bw, bh);
+            g.fill_rounded(&SolidBrush::new(AXIS), btn_r, 4.0);
+            let inset_r = gdip::rectf(bx + 1.0, by + 1.0, bw - 2.0, bh - 2.0);
+            g.fill_rounded(&SolidBrush::new(GRID), inset_r, 4.0);
+            let btn_text = lang::texts().btn_7day;
+            let btn_fmt = StringFormat::new(gdip::ALIGN_CENTER, gdip::ALIGN_CENTER);
+            g.draw_string(&btn_text, &self.font_label, &header_brush, btn_r, &btn_fmt);
+        }
 
         // horizontal grid + Y labels
         let grid_pen = gdip::Pen::new(GRID, 1.0);
@@ -383,7 +433,7 @@ impl Forecast {
             let pct = e.precip_pct.clamp(0, 100);
             if pct > 0 {
                 let bar_h = (bar_max_h * pct as f32 / 100.0).round();
-                let bar_brush = SolidBrush::new((((50 + pct) as u32) << 24) | (90 << 16) | (160 << 8) | 255);
+                let bar_brush = SolidBrush::new(precip_color(pct));
                 g.fill_rect(&bar_brush, xs[i] - bar_w / 2.0, baseline - bar_h, bar_w, bar_h);
             }
             let text = format!("{}%", pct);
@@ -430,6 +480,7 @@ impl WindowHandler for Forecast {
                 let x = (lparam.0 & 0xFFFF) as u16 as i16 as i32;
                 let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
                 self.down_in_grip = self.in_grip(x as f32, y as f32);
+                self.down_in_btn = !self.hours.is_empty() && self.in_daily_btn(x as f32, y as f32);
                 if self.down_in_grip {
                     let _ = unsafe { ReleaseCapture() };
                     unsafe {
@@ -439,10 +490,19 @@ impl WindowHandler for Forecast {
                 Some(LRESULT(0))
             }
             WM_LBUTTONUP => {
-                if !self.down_in_grip {
+                let x = (lparam.0 & 0xFFFF) as u16 as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
+                let was_grip = self.down_in_grip;
+                let was_btn = self.down_in_btn;
+                self.down_in_grip = false;
+                self.down_in_btn = false;
+                if was_grip {
+                    // resize drag ended — existing no-close behavior
+                } else if was_btn && self.in_daily_btn(x as f32, y as f32) {
+                    let _ = unsafe { PostMessageW(Some(self.app_hwnd), WM_DAILY_OPEN, WPARAM(0), LPARAM(0)) };
+                } else {
                     self.close_graph();
                 }
-                self.down_in_grip = false;
                 Some(LRESULT(0))
             }
             WM_SETCURSOR => {
@@ -453,6 +513,8 @@ impl WindowHandler for Forecast {
                     let _ = unsafe { ScreenToClient(hwnd, &mut pt) };
                     let cursor = if self.in_grip(pt.x as f32, pt.y as f32) {
                         unsafe { LoadCursorW(None, IDC_SIZENWSE).unwrap_or_default() }
+                    } else if !self.hours.is_empty() && self.in_daily_btn(pt.x as f32, pt.y as f32) {
+                        unsafe { LoadCursorW(None, IDC_HAND).unwrap_or_default() }
                     } else {
                         unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() }
                     };
@@ -511,4 +573,18 @@ fn worst_case_header_length_report() {
     // The test passes here; the pixel-width assertion is a MANUAL step recorded in docs/LOG.md.
 
     assert!(header_u16_len <= u16_len + 40, "header longer than expected; review manually");
+}
+
+#[test]
+fn precip_color_thresholds() {
+    assert_eq!(precip_color(0), PRECIP_BLUE);
+    assert_eq!(precip_color(4), PRECIP_BLUE);
+    assert_eq!(precip_color(5), PRECIP_YELLOW);
+    assert_eq!(precip_color(24), PRECIP_YELLOW);
+    assert_eq!(precip_color(25), PRECIP_ORANGE);
+    assert_eq!(precip_color(49), PRECIP_ORANGE);
+    assert_eq!(precip_color(50), PRECIP_RED);
+    assert_eq!(precip_color(100), PRECIP_RED);
+    assert_eq!(precip_color(-5), PRECIP_BLUE);
+    assert_eq!(precip_color(120), PRECIP_RED);
 }

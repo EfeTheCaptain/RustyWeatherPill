@@ -67,3 +67,8 @@ Still MANUAL (human eyeball on the compiled exe, not claimed as verified):
   hover mean luminance UP (translucent white `0x4FFFFFFF`, not black); drag persists;
   pill click opens forecast.
 - **All assumptions re-approved** — SPEC locked for coder.
+## 2026-12-29 STOP CHECKPOINT (user-ordered)
+Committed b03b1fa: foundation (config graph_text_bold, lang 11 EN/TR strings, weather get_daily/daily_from_json + tests, settings bold toggle, SPEC/ROADMAP). Verified: cargo check 0 warnings, cargo test 40 passed.
+Stash 'T5 partial' holds src/ui/forecast.rs WIP (precip threshold colors, bold param on Forecast::new, 7-day button + WM_DAILY_OPEN) - does NOT compile alone; app.rs call site unwired.
+REMAINING: (1) git stash pop, finish/verify forecast.rs; (2) new src/ui/daily.rs 7-day popup + ui/mod.rs; (3) app.rs wiring (bold pass-through, WM_DAILY_OPEN/RESULT/CLOSED arms, daily cleared at 4 graph-close sites); (4) cargo test 41+ target, cargo build --release, manual smoke.
+HALTED worker report (stashed forecast.rs): all edits applied, file syntactically complete, NOT compiled (app.rs arity error expected; wiring task must pass bold as 8th arg). Button: 64x20 top-right at (cw-72,4), IDC_HAND cursor, WM_DAILY_OPEN on press+release inside; press-on-button/release-outside closes graph. precip_color consts 0xFF_5A_A0_FF/0xFF_FF_C1_07/0xFF_FF_8C_00/0xFF_F4_43_36.

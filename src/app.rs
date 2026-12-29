@@ -173,6 +173,7 @@ impl App {
             self.widget.as_ref().map(|w| w.hwnd).unwrap_or_default(),
             &self.cfg.city,
             &desc,
+            self.cfg.graph_text_bold,
             self.client.clone(),
             gw,
             gh,
