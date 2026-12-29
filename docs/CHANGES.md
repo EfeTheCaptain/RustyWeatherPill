@@ -212,3 +212,7 @@ Route: researcher -> planner -> CODER -> audit -> release+screen proof. No manua
 - USER SAID: 'Widen button instead'
 - USER SAID: 'Allow extra fixes'
 - Scope/design change: settings labels must relabel live on Save; show-pill button widens instead of wraps; planner may include other settings UI fixes if needed. Pill stays done/untouched.
+
+## 2026-12-29 (post-release feedback)
+USER (verbatim): 'It doesn't match with the general theme of the app. Instead Use the same graph popup but switch the view to 7 day forecast, should be able to switch back and forth between the 2 view.'
+CHANGE: remove the separate 7-day popup window; render the 7-day forecast as a second view INSIDE the existing graph popup window, with a control to switch back and forth between the 12-hour graph view and the 7-day view. Same theme/size as the graph.

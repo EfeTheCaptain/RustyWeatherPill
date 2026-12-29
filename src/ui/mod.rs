@@ -1,5 +1,4 @@
 pub mod controls;
-pub mod daily;
 pub mod forecast;
 pub mod gdip;
 pub mod icon;

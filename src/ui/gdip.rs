@@ -325,6 +325,21 @@ impl StringFormat {
         }
         Self(f)
     }
+
+    /// No-wrap format with ellipsis trimming: keeps the text on one line (SPEC 3.5).
+    pub fn new_no_wrap_ellipsis() -> Self {
+        init();
+        let mut f: *mut GpStringFormat = std::ptr::null_mut();
+        unsafe {
+            let _ = GdipCreateStringFormat(0, 0, &mut f);
+            let _ = GdipSetStringFormatAlign(f, ALIGN_NEAR);
+            let _ = GdipSetStringFormatLineAlign(f, ALIGN_NEAR);
+            // StringFormatFlagsNoWrap = 4096; StringTrimmingEllipsisCharacter = 3.
+            let _ = GdipSetStringFormatFlags(f, 4096);
+            let _ = GdipSetStringFormatTrimming(f, StringTrimmingEllipsisCharacter);
+        }
+        Self(f)
+    }
 }
 
 impl Drop for StringFormat {

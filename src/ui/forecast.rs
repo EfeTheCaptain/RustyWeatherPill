@@ -2,11 +2,12 @@
 //! Persistent toggle: the popup only closes via explicit paths (pill toggle, click inside, Esc) —
 //! never through focus loss. All drawing math mirrors DrawGraph exactly.
 
+use crate::datetime::Date;
 use crate::lang;
 use crate::native::{displays, taskbar};
 use crate::ui::gdip::{self, Bitmap, Font, Graphics, SolidBrush, StringFormat};
 use crate::ui::window::{self, WindowHandler};
-use crate::weather::{Client, HourlyEntry};
+use crate::weather::{Client, DailyEntry, HourlyEntry};
 use std::sync::Arc;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -27,10 +28,61 @@ use windows::core::w;
 
 /// Posted to the app window when the popup closes; w/h ride packed in lparam (C# SaveGraphSize).
 pub const WM_GRAPH_SIZE: u32 = WM_APP + 11;
-/// Posted by the hourly-fetch worker; a Box<Vec<HourlyEntry>> rides in lparam.
+/// Posted by the fetch worker; a Box<ForecastPayload> rides in lparam.
 pub const WM_FORECAST_RESULT: u32 = WM_APP + 12;
-/// Posted to the app window when the graph's "7 days" button is clicked.
-pub const WM_DAILY_OPEN: u32 = WM_APP + 16;
+
+/// Week view row area top (below the header + separator).
+const WEEK_TOP: i32 = 32;
+
+/// The payload posted by the worker: hourly and daily lists, delivered in one message.
+pub struct ForecastPayload {
+    pub hours: Vec<HourlyEntry>,
+    pub days: Vec<DailyEntry>,
+}
+
+/// Which view the popup is showing. The button label shows the OTHER view.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum ForecastView {
+    Graph,
+    Week,
+}
+
+/// Pure view-resolution rule (SPEC 3.2): empty lists collapse to None (status text), a daily
+/// failure leaves Graph only, a hourly failure leaves Week only, both present leaves view as-is.
+fn effective_view(view: ForecastView, has_hours: bool, has_days: bool) -> Option<ForecastView> {
+    match (has_hours, has_days) {
+        (false, false) => None,
+        (true, false) => Some(ForecastView::Graph),
+        (false, true) => Some(ForecastView::Week),
+        (true, true) => Some(view),
+    }
+}
+
+/// Row height for the week view: `(ch - WEEK_TOP - 4) / 7`, clamped to 16px minimum.
+fn week_row_h(ch: i32) -> i32 {
+    ((ch - WEEK_TOP - 4) / 7).max(16)
+}
+
+/// Day-label helper: row 0 is "Today"; later rows are "Tue 30"-style (weekday short + day).
+fn row_label(t: &lang::Texts, idx: usize, rd: i64) -> String {
+    if idx == 0 {
+        return t.today.to_string();
+    }
+    let d = Date::from_rd(rd);
+    format!("{} {}", weekday_label(t, d.weekday()), d.day)
+}
+
+/// 0=Sun..6=Sat -> day_sun..day_sat, per SPEC 3.4.
+fn weekday_label(t: &lang::Texts, weekday: u32) -> &'static str {
+    let names = [
+        t.day_sun, t.day_mon, t.day_tue, t.day_wed, t.day_thu, t.day_fri, t.day_sat,
+    ];
+    if (weekday as usize) < names.len() {
+        names[weekday as usize]
+    } else {
+        t.day_sun
+    }
+}
 
 const PRECIP_BAND_HEIGHT: i32 = 30;
 const LABEL_HEIGHT: i32 = 16;
@@ -76,6 +128,8 @@ pub struct Forecast {
     city: String,
     weather_desc: String,
     hours: Vec<HourlyEntry>,
+    days: Vec<DailyEntry>,
+    view: ForecastView,
     status: String,
     down_in_grip: bool,
     down_in_btn: bool,
@@ -108,6 +162,8 @@ impl Forecast {
             city: city.to_string(),
             weather_desc: weather_desc.to_string(),
             hours: Vec::new(),
+            days: Vec::new(),
+            view: ForecastView::Graph,
             status: lang::texts().loading_forecast.into(),
             down_in_grip: false,
             down_in_btn: false,
@@ -146,17 +202,19 @@ impl Forecast {
         }
         boxx.render_frame();
 
-        // Deferred fetch, WeatherService.GetHourlyAsync shaped onto a worker thread.
+        // Deferred fetch, WeatherService.GetHourlyAsync shaped onto a worker thread; hourly then daily.
         let target = app_hwnd.0 as isize;
         let city = boxx.city.clone();
         std::thread::spawn(move || {
-            let hours = Box::new(client.get_hourly(&city));
+            let hours = client.get_hourly(&city);
+            let days = client.get_daily(&city);
+            let payload = Box::new(ForecastPayload { hours, days });
             unsafe {
                 let _ = PostMessageW(
                     Some(HWND(target as *mut _)),
                     WM_FORECAST_RESULT,
                     WPARAM(0),
-                    LPARAM(Box::into_raw(hours) as isize),
+                    LPARAM(Box::into_raw(payload) as isize),
                 );
             }
         });
@@ -168,13 +226,55 @@ impl Forecast {
         !self.hwnd.is_invalid() && unsafe { IsWindow(Some(self.hwnd)) }.as_bool()
     }
 
-    pub fn set_hours(&mut self, hours: Vec<HourlyEntry>) {
-        self.hours = hours;
-        if self.hours.is_empty() {
+    pub fn set_forecast(&mut self, payload: ForecastPayload) {
+        self.hours = payload.hours;
+        self.days = payload.days;
+        if self.hours.is_empty() && self.days.is_empty() {
             self.status = lang::texts().no_forecast.into();
         }
         self.render_frame();
         self.invalidate();
+    }
+
+    /// SPEC 3.1: the view-switch button is visible iff both lists are present.
+    fn switch_enabled(&self) -> bool {
+        !self.hours.is_empty() && !self.days.is_empty()
+    }
+
+    fn effective_view(&self) -> Option<ForecastView> {
+        effective_view(self.view, !self.hours.is_empty(), !self.days.is_empty())
+    }
+
+    /// SPEC 3.2: flip the view and repaint in place. No effect when the switch is disabled.
+    fn toggle_view(&mut self) {
+        if !self.switch_enabled() {
+            return;
+        }
+        self.view = match self.view {
+            ForecastView::Graph => ForecastView::Week,
+            ForecastView::Week => ForecastView::Graph,
+        };
+        self.render_frame();
+        self.invalidate();
+    }
+
+    /// Button draw: label shows the other view (Graph -> "7 days", Week -> "12 hours").
+    fn draw_switch_button(&self, g: &Graphics) {
+        if !self.switch_enabled() {
+            return;
+        }
+        let (bx, by, bw, bh) = self.daily_btn_rect();
+        let btn_r = gdip::rectf(bx, by, bw, bh);
+        g.fill_rounded(&SolidBrush::new(AXIS), btn_r, 4.0);
+        let inset_r = gdip::rectf(bx + 1.0, by + 1.0, bw - 2.0, bh - 2.0);
+        g.fill_rounded(&SolidBrush::new(GRID), inset_r, 4.0);
+        let btn_text = match self.view {
+            ForecastView::Graph => lang::texts().btn_7day,
+            ForecastView::Week => lang::texts().btn_12h,
+        };
+        let btn_fmt = StringFormat::new(gdip::ALIGN_CENTER, gdip::ALIGN_CENTER);
+        let header_brush = SolidBrush::new(LABEL_COLOR);
+        g.draw_string(&btn_text, &self.font_label, &header_brush, btn_r, &btn_fmt);
     }
 
     /// C# PlaceAboveOwner: above the pill inside the pill monitor's working area.
@@ -259,22 +359,29 @@ impl Forecast {
         {
             let g = Graphics::from_bitmap(&bmp);
             g.clear(BG);
-            if self.hours.is_empty() {
-                let status = self.status.clone();
-                let (mw, mh) = Graphics::from_bitmap(&self.measure_bmp).measure_string(&status, &self.font_status);
-                let cw = self.client_w() as f32;
-                let ch = self.client_h() as f32;
-                let brush = SolidBrush::new(LABEL_COLOR);
-                g.draw_string(
-                    &status,
-                    &self.font_status,
-                    &brush,
-                    gdip::rectf((cw - mw) / 2.0, (ch - mh) / 2.0, mw + 2.0, mh),
-                    &self.fmt,
-                );
-            } else {
-                self.draw_graph(&g);
-                self.draw_grip(&g);
+            match self.effective_view() {
+                None => {
+                    let status = self.status.clone();
+                    let (mw, mh) = Graphics::from_bitmap(&self.measure_bmp).measure_string(&status, &self.font_status);
+                    let cw = self.client_w() as f32;
+                    let ch = self.client_h() as f32;
+                    let brush = SolidBrush::new(LABEL_COLOR);
+                    g.draw_string(
+                        &status,
+                        &self.font_status,
+                        &brush,
+                        gdip::rectf((cw - mw) / 2.0, (ch - mh) / 2.0, mw + 2.0, mh),
+                        &self.fmt,
+                    );
+                }
+                Some(ForecastView::Graph) => {
+                    self.draw_graph(&g);
+                    self.draw_grip(&g);
+                }
+                Some(ForecastView::Week) => {
+                    self.draw_week(&g);
+                    self.draw_grip(&g);
+                }
             }
         }
         self.buffer = Some(bmp);
@@ -290,6 +397,50 @@ impl Forecast {
         unsafe {
             let _ = EndPaint(self.hwnd, &ps);
         }
+    }
+
+    /// Week view (SPEC 3.4): 7-day rows in the same window, same size, same palette.
+    fn draw_week(&self, g: &Graphics) {
+        let cw = self.client_w();
+        let ch = self.client_h();
+        let t = lang::texts();
+        // Header: `daily_title — city`, narrowed so it never runs under the switch button.
+        let header = format!("{} — {}", t.daily_title, self.city);
+        let header_brush = SolidBrush::new(LABEL_COLOR);
+        let header_fmt = StringFormat::new(gdip::ALIGN_NEAR, gdip::ALIGN_CENTER);
+        let header_w = cw as f32 - 14.0 - 14.0 - DAILY_BTN_W as f32 - 10.0;
+        g.draw_string(&header, &self.font_header, &header_brush, gdip::rectf(14.0, 5.0, header_w, 20.0), &header_fmt);
+        // Separator at y=28.
+        let sep_pen = gdip::Pen::new(GRID, 1.0);
+        g.draw_line(&sep_pen, 14.0, 28.0, cw as f32 - 14.0, 28.0);
+        let row_h = week_row_h(ch);
+        let row_fmt = StringFormat::new(gdip::ALIGN_NEAR, gdip::ALIGN_NEAR);
+        let row_fmt_far = StringFormat::new(gdip::ALIGN_FAR, gdip::ALIGN_NEAR);
+        let desc_fmt = gdip::StringFormat::new_no_wrap_ellipsis();
+        let day_brush = SolidBrush::new(LABEL_COLOR);
+        let text_brush = SolidBrush::new(0xFFFFFFFF);
+        for (i, d) in self.days.iter().enumerate() {
+            let top = WEEK_TOP + i as i32 * row_h;
+            let ty = top as f32 + (row_h - 16) as f32 / 2.0;
+            // Day label: row 0 is "Today", later rows "Wed 30"-style.
+            let day_text = row_label(&t, i, d.rd);
+            g.draw_string(&day_text, &self.font_label, &day_brush, gdip::rectf(14.0, ty, 96.0, 16.0), &row_fmt);
+            // Description (hidden below 360 px window width).
+            if cw >= 360 {
+                let desc = lang::weather_description(d.code);
+                g.draw_string(desc, &self.font_label, &text_brush, gdip::rectf(112.0, ty, cw as f32 - 268.0, 16.0), &desc_fmt);
+            }
+            // Temps: min° / max°.
+            let temps = format!("{:.0}° / {:.0}°", d.t_min, d.t_max);
+            g.draw_string(&temps, &self.font_label, &text_brush, gdip::rectf(cw as f32 - 14.0 - 46.0 - 90.0, ty, 90.0, 16.0), &row_fmt_far);
+            // Precip % via precip_color.
+            let pct = format!("{}%", d.precip_pct);
+            g.draw_string(&pct, &self.font_label, &SolidBrush::new(precip_color(d.precip_pct)), gdip::rectf(cw as f32 - 14.0 - 40.0, ty, 40.0, 16.0), &row_fmt_far);
+            // Hairline between rows.
+            g.draw_line(&sep_pen, 14.0, (top + row_h - 1) as f32, cw as f32 - 14.0, (top + row_h - 1) as f32);
+        }
+        // Switch button (top-right), same as the graph view.
+        self.draw_switch_button(g);
     }
 
     fn draw_grip(&self, g: &Graphics) {
@@ -347,17 +498,8 @@ impl Forecast {
         let (uw, uh) = measure.measure_string("°C", &self.font_label);
         g.draw_string("°C", &self.font_label, &header_brush, gdip::rectf(cw - DAILY_BTN_W as f32 - 10.0 - uw, 6.0, uw + 2.0, uh), &self.fmt);
 
-        // 7-day button (top-right; drawn only in the data state)
-        if !self.hours.is_empty() {
-            let (bx, by, bw, bh) = self.daily_btn_rect();
-            let btn_r = gdip::rectf(bx, by, bw, bh);
-            g.fill_rounded(&SolidBrush::new(AXIS), btn_r, 4.0);
-            let inset_r = gdip::rectf(bx + 1.0, by + 1.0, bw - 2.0, bh - 2.0);
-            g.fill_rounded(&SolidBrush::new(GRID), inset_r, 4.0);
-            let btn_text = lang::texts().btn_7day;
-            let btn_fmt = StringFormat::new(gdip::ALIGN_CENTER, gdip::ALIGN_CENTER);
-            g.draw_string(&btn_text, &self.font_label, &header_brush, btn_r, &btn_fmt);
-        }
+        // 7-day view switch button (top-right; drawn iff switch_enabled)
+        self.draw_switch_button(g);
 
         // horizontal grid + Y labels
         let grid_pen = gdip::Pen::new(GRID, 1.0);
@@ -480,7 +622,7 @@ impl WindowHandler for Forecast {
                 let x = (lparam.0 & 0xFFFF) as u16 as i16 as i32;
                 let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
                 self.down_in_grip = self.in_grip(x as f32, y as f32);
-                self.down_in_btn = !self.hours.is_empty() && self.in_daily_btn(x as f32, y as f32);
+                self.down_in_btn = self.switch_enabled() && self.in_daily_btn(x as f32, y as f32);
                 if self.down_in_grip {
                     let _ = unsafe { ReleaseCapture() };
                     unsafe {
@@ -499,7 +641,8 @@ impl WindowHandler for Forecast {
                 if was_grip {
                     // resize drag ended — existing no-close behavior
                 } else if was_btn && self.in_daily_btn(x as f32, y as f32) {
-                    let _ = unsafe { PostMessageW(Some(self.app_hwnd), WM_DAILY_OPEN, WPARAM(0), LPARAM(0)) };
+                    // Release inside the button rect: toggle the view, never close.
+                    self.toggle_view();
                 } else {
                     self.close_graph();
                 }
@@ -513,7 +656,7 @@ impl WindowHandler for Forecast {
                     let _ = unsafe { ScreenToClient(hwnd, &mut pt) };
                     let cursor = if self.in_grip(pt.x as f32, pt.y as f32) {
                         unsafe { LoadCursorW(None, IDC_SIZENWSE).unwrap_or_default() }
-                    } else if !self.hours.is_empty() && self.in_daily_btn(pt.x as f32, pt.y as f32) {
+                    } else if self.switch_enabled() && self.in_daily_btn(pt.x as f32, pt.y as f32) {
                         unsafe { LoadCursorW(None, IDC_HAND).unwrap_or_default() }
                     } else {
                         unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() }
@@ -587,4 +730,61 @@ fn precip_color_thresholds() {
     assert_eq!(precip_color(100), PRECIP_RED);
     assert_eq!(precip_color(-5), PRECIP_BLUE);
     assert_eq!(precip_color(120), PRECIP_RED);
+}
+
+#[test]
+fn row_zero_label_is_today_per_lang() {
+    let rd = Date::new(2026, 12, 29).to_rd();
+    assert_eq!(row_label(&lang::EN, 0, rd), "Today");
+    assert_eq!(row_label(&lang::TR, 0, rd), "Bugün");
+}
+
+#[test]
+fn later_rows_use_weekday_and_day_number() {
+    // 2026-12-30 is a Wednesday (weekday 3) -> "Wed 30" / "Çar 30".
+    let rd = Date::new(2026, 12, 30).to_rd();
+    assert_eq!(row_label(&lang::EN, 1, rd), "Wed 30");
+    assert_eq!(row_label(&lang::TR, 1, rd), "Çar 30");
+    // 2026-12-31 is a Thursday (weekday 4) -> "Thu 31" / "Per 31".
+    let rd = Date::new(2026, 12, 31).to_rd();
+    assert_eq!(row_label(&lang::EN, 2, rd), "Thu 31");
+    assert_eq!(row_label(&lang::TR, 2, rd), "Per 31");
+}
+
+#[test]
+fn weekday_mapping_is_locked() {
+    // Locked anchor: 2026-12-29 is a Tuesday (weekday 2).
+    assert_eq!(Date::new(2026, 12, 29).weekday(), 2);
+    // Sun..Sat -> day_sun..day_sat (index 0=Sun .. 6=Sat).
+    let names_en = [
+        lang::EN.day_sun, lang::EN.day_mon, lang::EN.day_tue, lang::EN.day_wed,
+        lang::EN.day_thu, lang::EN.day_fri, lang::EN.day_sat,
+    ];
+    let names_tr = [
+        lang::TR.day_sun, lang::TR.day_mon, lang::TR.day_tue, lang::TR.day_wed,
+        lang::TR.day_thu, lang::TR.day_fri, lang::TR.day_sat,
+    ];
+    for i in 0..7u32 {
+        assert_eq!(weekday_label(&lang::EN, i), names_en[i as usize]);
+        assert_eq!(weekday_label(&lang::TR, i), names_tr[i as usize]);
+    }
+    // Surrounding dates from the locked anchor: Sunday -> day_sun, Saturday -> day_sat.
+    assert_eq!(Date::new(2026, 12, 27).weekday(), 0);
+    assert_eq!(Date::new(2026, 12, 26).weekday(), 6);
+}
+
+#[test]
+fn effective_view_matrix() {
+    assert_eq!(effective_view(ForecastView::Graph, false, false), None);
+    assert_eq!(effective_view(ForecastView::Graph, true, false), Some(ForecastView::Graph));
+    assert_eq!(effective_view(ForecastView::Week, false, true), Some(ForecastView::Week));
+    assert_eq!(effective_view(ForecastView::Graph, true, true), Some(ForecastView::Graph));
+    assert_eq!(effective_view(ForecastView::Week, true, true), Some(ForecastView::Week));
+}
+
+#[test]
+fn week_row_h_fits_window() {
+    assert_eq!(week_row_h(190), 22);
+    assert_eq!(week_row_h(240), 29);
+    assert_eq!(week_row_h(100), 16);
 }
