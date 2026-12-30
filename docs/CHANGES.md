@@ -220,3 +220,7 @@ CHANGE: remove the separate 7-day popup window; render the 7-day forecast as a s
 ## 2026-12-30 (feedback round 2)
 USER (verbatim): 'Good. You stacked days as rows. Columns would look nicer, Turn them into columns Each day should have it's own island (drawn with border stroke). Also let's increase 12h range to 24hr. Bold font option in settings is overlapped by show pill in taskbar. Text in the graph view is too small. Add options to adjust them and have each option aligned properly.'
 CHANGES: (1) Week view: 7 columns, each day in its own bordered island card; (2) graph range 12h -> 24h; (3) FIX settings layout: bold toggle overlaps show-pill row; (4) new setting(s) to adjust graph text size, settings rows properly aligned.
+
+## 2026-12-30 (feedback round 3 - week view polish)
+USER (verbatim): 'Good progress.. Too much empty space though, we can increase line space between rows. Also increase default font size this section. Also it's bit unclear what is what. Today 10C 4C 0%. 0% is obvious. 10C max and 4C min ? We can add max min text. Also bit more visualization. Maybe add representative emoji/icon for each day ?'
+CHANGES: week-view islands only - (1) distribute rows to fill island height (no dead bottom space); (2) larger week-view type where it fits; (3) label temps Max/Min (arrow fallback if it does not fit the island width); (4) weather emoji per day. Graph view, global text-scale default and tray icons untouched.

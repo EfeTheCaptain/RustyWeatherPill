@@ -73,6 +73,8 @@ pub struct Texts {
     pub day_fri: &'static str,
     pub day_sat: &'static str,
     pub day_sun: &'static str,
+    pub t_max: &'static str,
+    pub t_min: &'static str,
 }
 
 pub const EN: Texts = Texts {
@@ -137,6 +139,8 @@ pub const EN: Texts = Texts {
     day_fri: "Fri",
     day_sat: "Sat",
     day_sun: "Sun",
+    t_max: "Max",
+    t_min: "Min",
 };
 
 pub const TR: Texts = Texts {
@@ -201,6 +205,8 @@ pub const TR: Texts = Texts {
     day_fri: "Cum",
     day_sat: "Cmt",
     day_sun: "Paz",
+    t_max: "Yüksek",
+    t_min: "Düşük",
 };
 
 static LANG: Mutex<Lang> = Mutex::new(Lang::En);
@@ -394,6 +400,8 @@ mod tests {
         assert!(!TR.day_fri.is_empty());
         assert!(!TR.day_sat.is_empty());
         assert!(!TR.day_sun.is_empty());
+        assert!(!TR.t_max.is_empty());
+        assert!(!TR.t_min.is_empty());
     }
 
     #[test]
@@ -411,6 +419,8 @@ mod tests {
         assert!(!EN.day_fri.is_empty());
         assert!(!EN.day_sat.is_empty());
         assert!(!EN.day_sun.is_empty());
+        assert!(!EN.t_max.is_empty());
+        assert!(!EN.t_min.is_empty());
         assert!(!TR.lbl_graph_text_size.is_empty());
         assert!(!TR.lbl_graph_bold.is_empty());
         assert!(!TR.btn_7day.is_empty());
@@ -424,6 +434,8 @@ mod tests {
         assert!(!TR.day_fri.is_empty());
         assert!(!TR.day_sat.is_empty());
         assert!(!TR.day_sun.is_empty());
+        assert!(!TR.t_max.is_empty());
+        assert!(!TR.t_min.is_empty());
     }
 
     #[test]

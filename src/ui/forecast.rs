@@ -7,7 +7,7 @@ use crate::lang;
 use crate::native::{displays, taskbar};
 use crate::ui::gdip::{self, Bitmap, Font, Graphics, SolidBrush, StringFormat};
 use crate::ui::window::{self, WindowHandler};
-use crate::weather::{Client, DailyEntry, HourlyEntry};
+use crate::weather::{code_to_emoji, Client, DailyEntry, HourlyEntry};
 use std::sync::Arc;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -75,9 +75,26 @@ fn week_show_desc(island_w: f32) -> bool {
     island_w >= 56.0
 }
 
-/// Top of the vertical slot block inside an island (SPEC 2).
-fn week_block_start(island_h: f32, line_h: f32, slots: usize) -> f32 {
-    ((island_h - slots as f32 * line_h) / 2.0).max(2.0)
+/// Slot pitch for the week island rows: even distribution of the island band
+/// between slots (fill the island height, no dead bottom space), clamped to
+/// [line_h, 40 * text_scale].
+fn week_slot_pitch(island_h: f32, line_h: f32, slots: usize, text_scale: f32) -> f32 {
+    let pad = 6.0;
+    let raw = (island_h - 2.0 * pad) / slots as f32;
+    raw.clamp(line_h, (40.0 * text_scale).max(line_h))
+}
+
+/// True when the worst-case word temp label fits the island block width.
+/// Measured at the temps font size × 1.35 (the conservative scale used by
+/// the week_temps_block_overflow test). Worst case is the Turkish label
+/// ("Yüksek -10°"), the widest of the two languages.
+fn week_temp_word_fits(temps_base: f32, block_w: f32) -> bool {
+    let bmp = Bitmap::new(1, 1);
+    let g = Graphics::from_bitmap(&bmp);
+    let font = Font::new_pt("Segoe UI", temps_base * 1.35, gdip::STYLE_REGULAR);
+    let worst = format!("{} -10°", lang::TR.t_max);
+    let (w, _) = g.measure_string(&worst, &font);
+    w <= block_w
 }
 
 /// Hour-label thinning step: max(1, ceil(56/spacing)) (SPEC 3.2).
@@ -108,6 +125,9 @@ fn weekday_label(t: &lang::Texts, weekday: u32) -> &'static str {
         t.day_sun
     }
 }
+
+/// Base point size of the week-view temps font (bumped 8.0 -> 9.0).
+const TEMPS_BASE: f32 = 9.0;
 
 const PRECIP_BAND_HEIGHT: i32 = 30;
 const LABEL_HEIGHT: i32 = 16;
@@ -163,6 +183,7 @@ pub struct Forecast {
     font_status: Font,
     font_temps: Font,
     font_precip: Font,
+    font_emoji: Font,
     fmt: StringFormat,
     text_scale: f32,
     dpi: f32,
@@ -207,8 +228,9 @@ impl Forecast {
             font_header: Font::new_pt("Segoe UI", 8.5 * text_scale, gdip::STYLE_BOLD),
             font_label: Font::new_pt("Segoe UI", 7.5 * text_scale, font_style),
             font_status: Font::new_pt("Segoe UI", 9.0 * text_scale, font_style),
-            font_temps: Font::new_pt("Segoe UI", 8.0 * text_scale, font_style),
+            font_temps: Font::new_pt("Segoe UI", 9.0 * text_scale, font_style),
             font_precip: Font::new_pt("Segoe UI", 7.0 * text_scale, font_style),
+            font_emoji: Font::new("Segoe UI Emoji", 15.0 * text_scale, font_style),
             fmt: StringFormat::new(gdip::ALIGN_NEAR, gdip::ALIGN_NEAR),
             text_scale,
             dpi: 96.0,
@@ -485,35 +507,55 @@ impl Forecast {
             g.fill_rounded(&SolidBrush::new(AXIS), gdip::rectf(x, y0, w, h), 6.0);
             g.fill_rounded(&SolidBrush::new(GRID), gdip::rectf(x + 1.0, y0 + 1.0, w - 2.0, h - 2.0), 5.0);
             let show_desc = week_show_desc(w);
-            let slots = if show_desc { 4 } else { 3 };
-            let ys = y0 + week_block_start(h, line_h, slots);
+            // Slots: emoji (slot 0), day label (slot 1), description (slot 2,
+            // only when shown), temps (slot 3 / slot 2), precip (slot 4 / slot 3).
+            let slots = if show_desc { 5 } else { 4 };
+            let temps_slot = if show_desc { 3 } else { 2 };
+            let pitch = week_slot_pitch(h, line_h, slots, self.text_scale);
             // Content block, horizontally centered, inset 4px each side.
             let block_x = x + 4.0;
             let block_w = (w - 8.0).max(0.0);
-            // 1. day label — row_label, font_label, LABEL_COLOR.
-            let day_text = row_label(&t, i, d.rd);
-            g.draw_string(&day_text, &self.font_label, &day_brush, gdip::rectf(block_x, ys, block_w, line_h), &cf);
-            // 2. description — font_label, white; only when the island is wide enough.
-            if show_desc {
-                let desc = lang::weather_description(d.code);
-                g.draw_string(desc, &self.font_label, &text_brush, gdip::rectf(block_x, ys + line_h, block_w, line_h), &cf);
+            // Temp label form: word ("Max -10°") if the worst-case word label
+            // fits the block (measured at the temps font size × 1.35),
+            // else arrows ("↑ -10°" / "↓ -10°").
+            let use_word = week_temp_word_fits(TEMPS_BASE, block_w);
+            for s in 0..slots {
+                // Slot s top: y = y0 + pad + s * pitch (pad = 6.0).
+                let slot_top = y0 + 6.0 + s as f32 * pitch;
+                if s == 0 {
+                    // 0. emoji — slot 0, font_emoji, code_to_emoji(d.code).
+                    let emoji = code_to_emoji(d.code);
+                    g.draw_string(emoji, &self.font_emoji, &text_brush, gdip::rectf(block_x, slot_top, block_w, pitch), &cf);
+                } else if s == 1 {
+                    // 1. day label — font_status (9.0 base), LABEL_COLOR.
+                    let day_text = row_label(t, i, d.rd);
+                    g.draw_string(&day_text, &self.font_status, &day_brush, gdip::rectf(block_x, slot_top, block_w, pitch), &cf);
+                } else if show_desc && s == 2 {
+                    // 2. description — font_label, white; only when the island is wide enough.
+                    let desc = lang::weather_description(d.code);
+                    g.draw_string(desc, &self.font_label, &text_brush, gdip::rectf(block_x, slot_top, block_w, pitch), &cf);
+                } else if s == temps_slot {
+                    // temps — two stacked lines (max / min) in the slot:
+                    // top half for max, bottom half for min.
+                    let max_line = if use_word {
+                        format!("{} {:.0}°", t.t_max, d.t_max)
+                    } else {
+                        format!("↑ {:.0}°", d.t_max)
+                    };
+                    let min_line = if use_word {
+                        format!("{} {:.0}°", t.t_min, d.t_min)
+                    } else {
+                        format!("↓ {:.0}°", d.t_min)
+                    };
+                    g.draw_string(&max_line, &self.font_temps, &text_brush, gdip::rectf(block_x, slot_top, block_w, pitch * 0.5), &cf);
+                    g.draw_string(&min_line, &self.font_temps, &text_brush, gdip::rectf(block_x, slot_top + pitch * 0.5, block_w, pitch * 0.5), &cf);
+                } else {
+                    // precip % via precip_color (font_status).
+                    let pct = format!("{}%", d.precip_pct);
+                    let pct_brush = SolidBrush::new(precip_color(d.precip_pct));
+                    g.draw_string(&pct, &self.font_status, &pct_brush, gdip::rectf(block_x, slot_top, block_w, pitch), &cf);
+                }
             }
-            // 3. temps — two stacked centered lines (max / min) in the same slot,
-            //    font_temps (8pt base) so the two lines pack into the slot height
-            //    (slot = line_h; each half-line gets line_h / 2).
-            let temps_k = if show_desc { 2 } else { 1 };
-            let temps_y = ys + temps_k as f32 * line_h;
-            let half_line = line_h / 2.0;
-            let max_line = format!("{:.0}°", d.t_max);
-            let min_line = format!("{:.0}°", d.t_min);
-            g.draw_string(&max_line, &self.font_temps, &text_brush, gdip::rectf(block_x, temps_y, block_w, half_line), &cf);
-            g.draw_string(&min_line, &self.font_temps, &text_brush, gdip::rectf(block_x, temps_y + half_line, block_w, half_line), &cf);
-            // 4. precip % via precip_color.
-            let precip_k = if show_desc { 3 } else { 2 };
-            let precip_y = ys + precip_k as f32 * line_h;
-            let pct = format!("{}%", d.precip_pct);
-            let pct_brush = SolidBrush::new(precip_color(d.precip_pct));
-            g.draw_string(&pct, &self.font_label, &pct_brush, gdip::rectf(block_x, precip_y, block_w, line_h), &cf);
         }
         // Switch button (top-right), same as the graph view.
         self.draw_switch_button(g);
@@ -905,13 +947,12 @@ fn week_columns_desc_threshold_and_centering() {
     // Description shows only when the island is at least 56 px wide (SPEC 2).
     assert!(!week_show_desc(55.9));
     assert!(week_show_desc(56.0));
-    // block_start: ((h - slots*line_h) / 2).max(2.0)
-    assert!((week_block_start(202.0, 24.3, 4) - 52.4).abs() < 0.01);
-    assert_eq!(week_block_start(100.0, 24.3, 4), 2.0);
-    // slots=3 case (MIN_W=320 -> island ~38.29 -> desc hidden).
-    let h = 152.0;
-    let line_h = 31.5;
-    assert!((week_block_start(h, line_h, 3) - ((h - 3.0 * line_h) / 2.0)).abs() < 0.01);
+    // pitch = ((h - 2*pad) / slots).clamp(line_h, 40 * text_scale) (pad = 6.0)
+    assert!((week_slot_pitch(120.0, 24.3, 4, 1.0) - 27.0).abs() < 0.01);
+    // clamp low: raw < line_h -> line_h
+    assert!((week_slot_pitch(100.0, 24.3, 4, 1.0) - 24.3).abs() < 0.01);
+    // clamp high: raw > 40 * text_scale -> 40 * text_scale
+    assert!((week_slot_pitch(400.0, 10.0, 2, 1.0) - 40.0).abs() < 0.01);
 }
 
 #[test]
@@ -967,19 +1008,26 @@ fn switch_button_label_width_report() {
 
 #[test]
 fn week_temps_block_overflow() {
-    // Worst-case two-line stacked temps after the fix: line 1 "25°", line 2 "-10°"
-    // (font 8pt base — two-line temps font — × 1.35 default scale) vs the week island
-    // block width (island w minus the 4px-each-side block insets used by draw_week).
+    // Worst-case temp labels: the word form ("Max -10°" / "Yüksek -10°") is
+    // measured at the temps font size × 1.35; if it does not fit the island
+    // block width, arrows ("↑ -10°" / "↓ -10°") are used instead.
     let bmp = Bitmap::new(1, 1);
     let g = Graphics::from_bitmap(&bmp);
-    let temps_font = Font::new_pt("Segoe UI", 8.0 * 1.35, gdip::STYLE_REGULAR);
-    let (max_w, _) = g.measure_string("25°", &temps_font);
-    let (min_w, _) = g.measure_string("-10°", &temps_font);
+    let temps_base = TEMPS_BASE;
     let (wi, _) = week_island_x_w(480, 0);
     let block_w = wi - 8.0; // block insets used by draw_week: 4px each side
-    println!("temps lines: max {max_w:.1}px; min {min_w:.1}px; island w: {wi:.2}px; block w: {block_w:.2}px");
-    // The two stacked lines must fit the block (SPEC §3.3); the no-wrap ellipsis
-    // format (cf) remains the fallback for extreme scales / narrow islands.
-    assert!(max_w <= block_w, "max temp line {max_w:.1}px exceeds block width {block_w:.2}px");
-    assert!(min_w <= block_w, "min temp line {min_w:.1}px exceeds block width {block_w:.2}px");
+    // Chosen form: word if the worst-case word label fits, else arrows.
+    let use_word = week_temp_word_fits(temps_base, block_w);
+    let temps_font = Font::new_pt("Segoe UI", temps_base * 1.35, gdip::STYLE_REGULAR);
+    if use_word {
+        let (max_w, _) = g.measure_string(&format!("{} -10°", lang::TR.t_max), &temps_font);
+        println!("temps word max: {max_w:.1}px; block w: {block_w:.2}px");
+        assert!(max_w <= block_w, "max temp word {max_w:.1}px exceeds block width {block_w:.2}px");
+    } else {
+        let (max_w, _) = g.measure_string("↑ -10°", &temps_font);
+        let (min_w, _) = g.measure_string("↓ -10°", &temps_font);
+        println!("temps arrow max: {max_w:.1}px; min: {min_w:.1}px; block w: {block_w:.2}px");
+        assert!(max_w <= block_w, "max temp arrow {max_w:.1}px exceeds block width {block_w:.2}px");
+        assert!(min_w <= block_w, "min temp arrow {min_w:.1}px exceeds block width {block_w:.2}px");
+    }
 }
