@@ -160,6 +160,21 @@ const LABEL_HEIGHT: i32 = 16;
 const GRIP_SIZE_PX: i32 = 26;
 const DAILY_BTN_W: i32 = 84; // widened: widest switch-button label ("24 hours" @ 1.75) ≈75.1px + 8px padding
 const DAILY_BTN_H: i32 = 20;
+/// Top-row layout constants shared by the graph plot and week islands.
+const HEADER_TOP: f32 = 5.0;
+const UNIT_TOP: f32 = 6.0;
+const SWITCH_TOP: f32 = 4.0;
+const HEADER_CLEARANCE: f32 = 8.0;
+
+/// Y coordinate where the graph plot (or the week islands) starts. Keeps the
+/// plot's top grid line and the week separator clear of the header text, the
+/// °C label and the view switch at every graph text size.
+fn popup_body_top(header_rect_h: f32, unit_h: f32) -> f32 {
+    let header_bottom = HEADER_TOP + header_rect_h;
+    let unit_bottom = UNIT_TOP + unit_h;
+    let button_bottom = SWITCH_TOP + DAILY_BTN_H as f32;
+    (header_bottom.max(unit_bottom).max(button_bottom) + HEADER_CLEARANCE).max(WEEK_TOP as f32)
+}
 const MIN_W: i32 = 320;
 const MIN_H: i32 = 190;
 
@@ -443,7 +458,7 @@ impl Forecast {
 
     fn daily_btn_rect(&self) -> (f32, f32, f32, f32) {
         let cw = self.client_w() as f32;
-        (cw - DAILY_BTN_W as f32 - 8.0, 4.0, DAILY_BTN_W as f32, DAILY_BTN_H as f32)
+        (cw - DAILY_BTN_W as f32 - 8.0, SWITCH_TOP, DAILY_BTN_W as f32, DAILY_BTN_H as f32)
     }
 
     fn in_daily_btn(&self, x: f32, y: f32) -> bool {
@@ -547,13 +562,18 @@ impl Forecast {
         let header_brush = SolidBrush::new(LABEL_COLOR);
         let header_fmt = StringFormat::new(gdip::ALIGN_NEAR, gdip::ALIGN_CENTER);
         let header_w = cw as f32 - 14.0 - 14.0 - DAILY_BTN_W as f32 - 10.0;
-        g.draw_string(&header, &self.font_header, &header_brush, gdip::rectf(14.0, 5.0, header_w, 20.0), &header_fmt);
-        // Separator at y=28.
+        let measure = Graphics::from_bitmap(&self.measure_bmp);
+        let (_, header_h) = measure.measure_string(&header, &self.font_header);
+        let header_rect_h = header_h + 2.0;
+        let body_top = popup_body_top(header_rect_h, 0.0);
+        g.draw_string(&header, &self.font_header, &header_brush, gdip::rectf(14.0, HEADER_TOP, header_w, header_rect_h), &header_fmt);
+        // Separator sits between the header and the island band.
+        let sep_y = body_top - 4.0;
         let sep_pen = gdip::Pen::new(GRID, 1.0);
-        g.draw_line(&sep_pen, 14.0, 28.0, cw as f32 - 14.0, 28.0);
-        // Island band: y0 = WEEK_TOP, height = ch - 6 - 32 (bottom margin 6).
-        let y0 = WEEK_TOP as f32;
-        let h = ch as f32 - 6.0 - WEEK_TOP as f32;
+        g.draw_line(&sep_pen, 14.0, sep_y, cw as f32 - 14.0, sep_y);
+        // Island band: y0 = body_top, height = ch - 6 - body_top (bottom margin 6).
+        let y0 = body_top;
+        let h = ch as f32 - 6.0 - body_top;
         let line_h = 18.0 * self.text_scale;
         let cf = gdip::StringFormat::new_center_no_wrap_ellipsis();
         let day_brush = SolidBrush::new(LABEL_COLOR);
@@ -641,7 +661,11 @@ impl Forecast {
         let measure = Graphics::from_bitmap(&self.measure_bmp);
         let (_, label_h) = measure.measure_string("00:00", &self.font_label);
         let bottom = graph_bottom_geometry(ch, label_h);
-        let plot_top = 22.0;
+        let (uw, uh) = measure.measure_string("°C", &self.font_label);
+        let header = format!("{} — {} — {}", self.weather_desc, lang::texts().next_24_hours, self.city);
+        let (_, header_h) = measure.measure_string(&header, &self.font_header);
+        let header_rect_h = header_h + 2.0;
+        let plot_top = popup_body_top(header_rect_h, uh);
         let plot_bottom = bottom.plot_bottom;
         let (plot_l, plot_t, plot_w, plot_h) = (pad_left, plot_top, cw - pad_left - pad_right, plot_bottom - plot_top);
 
@@ -673,14 +697,12 @@ impl Forecast {
 
         // header
         let header_brush = SolidBrush::new(LABEL_COLOR);
-        let header = format!("{} — {} — {}", self.weather_desc, lang::texts().next_24_hours, self.city);
         let header_fmt = StringFormat::new(gdip::ALIGN_NEAR, gdip::ALIGN_CENTER);
-        let (uw, uh) = measure.measure_string("°C", &self.font_label);
         // Keep a clear gap between the unit label, the header and the view switch.
         let unit_x = cw - DAILY_BTN_W as f32 - 8.0 - 10.0 - uw;
         let header_w = (unit_x - 8.0 - plot_l).max(0.0);
-        g.draw_string(&header, &self.font_header, &header_brush, gdip::rectf(plot_l, 5.0, header_w, 20.0), &header_fmt);
-        g.draw_string("°C", &self.font_label, &header_brush, gdip::rectf(unit_x, 6.0, uw + 2.0, uh), &self.fmt);
+        g.draw_string(&header, &self.font_header, &header_brush, gdip::rectf(plot_l, HEADER_TOP, header_w, header_rect_h), &header_fmt);
+        g.draw_string("°C", &self.font_label, &header_brush, gdip::rectf(unit_x, UNIT_TOP, uw + 2.0, uh), &self.fmt);
 
         // 7-day view switch button (top-right; drawn iff switch_enabled)
         self.draw_switch_button(g);
@@ -694,7 +716,7 @@ impl Forecast {
             g.draw_line(&grid_pen, plot_l, y, plot_l + plot_w, y);
             let text = format!("{}°", value.round());
             let (tw, th) = measure.measure_string(&text, &self.font_label);
-            g.draw_string(&text, &self.font_label, &label_brush, gdip::rectf(3.0, y - 9.0, tw + 2.0, th), &self.fmt);
+            g.draw_string(&text, &self.font_label, &label_brush, gdip::rectf(3.0, y - th / 2.0, tw + 2.0, th), &self.fmt);
         }
 
         // subtle area fill under the curve
@@ -939,6 +961,44 @@ fn graph_bottom_labels_fit_all_text_scales() {
                     "plot collapsed at scale={s} bold={bold} h={h}"
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn popup_header_clears_top_line_all_text_scales() {
+    // The top grid line and the week separator must sit below the header text,
+    // the °C label and the view switch at every graph text size.
+    let bmp = Bitmap::new(1, 1);
+    let g = Graphics::from_bitmap(&bmp);
+    for s in crate::config::GRAPH_TEXT_SCALES {
+        let header_font = Font::new_pt("Segoe UI", 8.5 * s, gdip::STYLE_BOLD);
+        let (_, header_h) = g.measure_string("Clear — Next 24 hours — Istanbul", &header_font);
+        let header_rect_h = header_h + 2.0;
+        for bold in [false, true] {
+            let style = if bold { gdip::STYLE_BOLD } else { gdip::STYLE_REGULAR };
+            let label_font = Font::new_pt("Segoe UI", 7.5 * s, style);
+            let (_, unit_h) = g.measure_string("°C", &label_font);
+            let top = popup_body_top(header_rect_h, unit_h);
+            assert!(
+                HEADER_TOP + header_rect_h + 6.0 <= top,
+                "top line cuts header at scale={s} bold={bold}: top={top}"
+            );
+            assert!(
+                HEADER_TOP + header_rect_h + 3.0 <= top - 4.0,
+                "week separator cuts header at scale={s} bold={bold}"
+            );
+            assert!(UNIT_TOP + unit_h + 6.0 <= top, "top line cuts °C label at scale={s}");
+            assert!(
+                SWITCH_TOP + DAILY_BTN_H as f32 + 6.0 <= top,
+                "top line cuts view switch at scale={s}"
+            );
+            let (_, label_h) = g.measure_string("00:00", &label_font);
+            let bottom = graph_bottom_geometry(190.0, label_h);
+            assert!(
+                bottom.plot_bottom - top > 20.0,
+                "plot collapsed at minimum height, scale={s} bold={bold}"
+            );
         }
     }
 }

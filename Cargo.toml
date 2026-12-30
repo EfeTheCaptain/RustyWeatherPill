@@ -1,8 +1,8 @@
 [package]
 name = "rusty_weather_pill"
-version = "0.1.10"
+version = "0.1.11"
 edition = "2021"
-description = "Weather in the Windows taskbar — Rust port of WeatherPill on the TaskbarPray shell foundation"
+description = "Weather in the Windows taskbar â€” Rust port of WeatherPill on the TaskbarPray shell foundation"
 license = "MIT"
 
 [dependencies]
