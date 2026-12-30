@@ -15,6 +15,9 @@ pub const PILL_MIN_H: i32 = 16;
 pub const PAD_X: f32 = 6.0;
 pub const PAD_Y: f32 = 3.0;
 
+/// Graph text size scales (1.0 / 1.35 / 1.75), default Medium (1.35).
+pub const GRAPH_TEXT_SCALES: [f32; 3] = [1.0, 1.35, 1.75];
+
 /// Same graph-size gate the C# uses (GraphW >= 320 && GraphH >= 190).
 pub const GRAPH_MIN_W: i32 = 320;
 pub const GRAPH_MIN_H: i32 = 190;
@@ -47,6 +50,7 @@ pub struct Settings {
     pub graph_w: i32,
     pub graph_h: i32,
     pub graph_text_bold: bool,
+    pub graph_text_scale: f32,
 }
 
 impl Default for Settings {
@@ -67,8 +71,20 @@ impl Default for Settings {
             graph_w: 0,
             graph_h: 0,
             graph_text_bold: false,
+            graph_text_scale: 1.35,
         }
     }
+}
+
+/// Snap to the nearest entry of GRAPH_TEXT_SCALES (NaN/garbage -> a legal value).
+fn nearest_text_scale(v: f32) -> f32 {
+    let mut best = GRAPH_TEXT_SCALES[0];
+    for s in GRAPH_TEXT_SCALES {
+        if (s - v).abs() < (best - v).abs() {
+            best = s;
+        }
+    }
+    best
 }
 
 impl Settings {
@@ -109,6 +125,7 @@ impl Settings {
         } else {
             self.widget_anchor = "Right".into();
         }
+        self.graph_text_scale = nearest_text_scale(self.graph_text_scale);
     }
 
     pub fn dir() -> PathBuf {

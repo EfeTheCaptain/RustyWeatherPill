@@ -216,3 +216,7 @@ Route: researcher -> planner -> CODER -> audit -> release+screen proof. No manua
 ## 2026-12-29 (post-release feedback)
 USER (verbatim): 'It doesn't match with the general theme of the app. Instead Use the same graph popup but switch the view to 7 day forecast, should be able to switch back and forth between the 2 view.'
 CHANGE: remove the separate 7-day popup window; render the 7-day forecast as a second view INSIDE the existing graph popup window, with a control to switch back and forth between the 12-hour graph view and the 7-day view. Same theme/size as the graph.
+
+## 2026-12-30 (feedback round 2)
+USER (verbatim): 'Good. You stacked days as rows. Columns would look nicer, Turn them into columns Each day should have it's own island (drawn with border stroke). Also let's increase 12h range to 24hr. Bold font option in settings is overlapped by show pill in taskbar. Text in the graph view is too small. Add options to adjust them and have each option aligned properly.'
+CHANGES: (1) Week view: 7 columns, each day in its own bordered island card; (2) graph range 12h -> 24h; (3) FIX settings layout: bold toggle overlaps show-pill row; (4) new setting(s) to adjust graph text size, settings rows properly aligned.

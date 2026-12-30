@@ -10,7 +10,7 @@ use std::sync::Mutex;
 
 pub const ERR_TEXT: &str = "Err";
 const CACHE_MINUTES: f64 = 45.0;
-const HOURLY_COUNT: usize = 12;
+const HOURLY_COUNT: usize = 24;
 pub const DAILY_COUNT: usize = 7;
 
 #[derive(Debug, Clone)]
@@ -102,6 +102,55 @@ fn daily_from_json(root: &serde_json::Value) -> Vec<DailyEntry> {
             t_max,
             t_min,
             precip_pct,
+        });
+    }
+    list
+}
+
+/// Parse the `hourly` block of a forecast-response JSON into at most `HOURLY_COUNT`
+/// (24) entries (tolerant per-index: bad time/temp skipped; entries before
+/// `cutoff_key` are skipped). A payload with fewer hours returns exactly what's
+/// present (up to the cap). `cutoff_key` is "yyyy-MM-ddTHH:00" city-local.
+fn hourly_from_json(root: &serde_json::Value, cutoff_key: &str) -> Vec<HourlyEntry> {
+    let mut list = Vec::new();
+    let Some(hourly) = root.get("hourly") else { return list };
+    let (Some(times), Some(temps)) = (hourly.get("time"), hourly.get("temperature_2m")) else {
+        return list;
+    };
+    let precip = hourly.get("precipitation_probability");
+
+    for i in 0..times.as_array().map(|a| a.len()).unwrap_or(0) {
+        if list.len() >= HOURLY_COUNT {
+            break;
+        }
+        let Some(time_str) = times.as_array().and_then(|a| a.get(i)).and_then(|v| v.as_str()) else { continue };
+        if time_str < cutoff_key {
+            continue;
+        }
+        let Some(temp) = temps.as_array().and_then(|a| a.get(i)).and_then(|v| v.as_f64()) else { continue };
+        let pp = precip
+            .and_then(|a| a.get(i))
+            .and_then(|v| v.as_f64())
+            .map(|v| v as i32)
+            .unwrap_or(0);
+
+        // "yyyy-MM-ddTHH:mm"
+        let day = time_str.get(0..10).unwrap_or_default();
+        let hour = time_str.get(11..13).and_then(|x| x.parse().ok()).unwrap_or(0);
+        let minute = time_str.get(14..16).and_then(|x| x.parse().ok()).unwrap_or(0);
+        let mut day_parts = day.split('-');
+        let (y, mo, da) = (
+            day_parts.next().and_then(|x| x.parse().ok()),
+            day_parts.next().and_then(|x| x.parse().ok()),
+            day_parts.next().and_then(|x| x.parse().ok()),
+        );
+        let (Some(y), Some(mo), Some(da)) = (y, mo, da) else { continue };
+        list.push(HourlyEntry {
+            rd: Date::new(y, mo, da).to_rd(),
+            hour,
+            minute,
+            temp_c: temp,
+            precip_pct: pp,
         });
     }
     list
@@ -269,23 +318,18 @@ impl Client {
         WeatherInfo { text, code, temp_c: temp.round() as i64, precip_pct: 0, lat: geo.lat, lon: geo.lon }
     }
 
-    /// Next 12 city-local hours of temperature + precipitation probability.
+    /// Next 24 city-local hours of temperature + precipitation probability.
     pub fn get_hourly(&self, city: &str) -> Vec<HourlyEntry> {
-        let mut list = Vec::new();
-        let Some(geo) = self.resolve_city(city) else { return list };
+        // Cap at HOURLY_COUNT (24). Hourly JSON carries 48 slots (forecast_days=2), so a
+        // parser fed fewer hours (canned fixtures) still returns exactly what is present.
+        let Some(geo) = self.resolve_city(city) else { return Vec::new() };
 
         let url = format!(
             "https://api.open-meteo.com/v1/forecast?latitude={}&longitude={}&hourly=temperature_2m,precipitation_probability&forecast_days=2&timezone=auto",
             fmt_coord(geo.lat), fmt_coord(geo.lon)
         );
-        let Some(resp) = net::get_string(&url) else { return list };
-        let Ok(root) = serde_json::from_str::<serde_json::Value>(&resp) else { return list };
-        let Some(hourly) = root.get("hourly") else { return list };
-        let (Some(times), Some(temps)) = (hourly.get("time"), hourly.get("temperature_2m")) else {
-            return list;
-        };
-        let precip = hourly.get("precipitation_probability");
-
+        let Some(resp) = net::get_string(&url) else { return Vec::new() };
+        let Ok(root) = serde_json::from_str::<serde_json::Value>(&resp) else { return Vec::new() };
         // hourly.time is city-local (timezone=auto). The response carries utc_offset_seconds,
         // so derive the city's local "now" instead of trusting the local machine clock.
         let cutoff = utc_abs() + number(root.get("utc_offset_seconds")).unwrap_or(0.0) as i64;
@@ -294,41 +338,7 @@ impl Client {
             format!("{:04}-{:02}-{:02}T{:02}:00", d.year, d.month, d.day, cutoff.rem_euclid(86400) / 3600)
         };
 
-        for i in 0..times.as_array().map(|a| a.len()).unwrap_or(0) {
-            if list.len() >= HOURLY_COUNT {
-                break;
-            }
-            let Some(time_str) = times.get(i).and_then(|v| v.as_str()) else { continue };
-            if time_str < cutoff_key.as_str() {
-                continue;
-            }
-            let Some(temp) = temps.get(i).and_then(|v| v.as_f64()) else { continue };
-            let pp = precip
-                .and_then(|a| a.get(i))
-                .and_then(|v| v.as_f64())
-                .map(|v| v as i32)
-                .unwrap_or(0);
-
-            // "yyyy-MM-ddTHH:mm"
-            let day = time_str.get(0..10).unwrap_or_default();
-            let hour = time_str.get(11..13).and_then(|x| x.parse().ok()).unwrap_or(0);
-            let minute = time_str.get(14..16).and_then(|x| x.parse().ok()).unwrap_or(0);
-            let mut day_parts = day.split('-');
-            let (y, mo, da) = (
-                day_parts.next().and_then(|x| x.parse().ok()),
-                day_parts.next().and_then(|x| x.parse().ok()),
-                day_parts.next().and_then(|x| x.parse().ok()),
-            );
-            let (Some(y), Some(mo), Some(da)) = (y, mo, da) else { continue };
-            list.push(HourlyEntry {
-                rd: Date::new(y, mo, da).to_rd(),
-                hour,
-                minute,
-                temp_c: temp,
-                precip_pct: pp,
-            });
-        }
-        list
+        hourly_from_json(&root, &cutoff_key)
     }
 
     /// Next 7 city-local days: weather code, min/max temperature, max precip probability.
@@ -459,6 +469,50 @@ mod tests {
         assert_eq!(parse_iso_utc("2026-11-01T12:30:05"), Some(t(2026, 11, 1, 12, 30, 5)));
         assert_eq!(parse_iso_utc("2026-11-01T00:00:00.0000000Z"), Some(t(2026, 11, 1, 0, 0, 0)));
         assert_eq!(parse_iso_utc("garbage"), None);
+    }
+
+    #[test]
+    fn hourly_count_is_24() {
+        assert_eq!(HOURLY_COUNT, 24);
+    }
+
+    #[test]
+    fn hourly_parser_returns_all_24_and_caps() {
+        let times: Vec<String> = (0..48).map(|i| {
+            let day = if i < 24 { "2026-12-30" } else { "2026-12-31" };
+            format!("{}T{:02}:00", day, i % 24)
+        }).collect();
+        let temps: Vec<f64> = (0..48).map(|i| 10.0 + i as f64).collect();
+        let root = serde_json::json!({
+            "utc_offset_seconds": 10800,
+            "hourly": {
+                "time": times,
+                "temperature_2m": temps,
+                "precipitation_probability": (0..48).map(|i| (i * 2) as f64).collect::<Vec<_>>(),
+            }
+        });
+
+        let cutoff = "2026-12-30T05:00";
+        let hours = hourly_from_json(&root, cutoff);
+        assert_eq!(hours.len(), 24, "caps at HOURLY_COUNT");
+        assert_eq!(hours[0].hour, 5);
+        assert_eq!(hours[0].minute, 0);
+        assert_eq!(hours[23].hour, 4);
+        assert_eq!(hours[23].rd, Date::new(2026, 12, 31).to_rd());
+        assert_eq!(hours[0].temp_c, 10.0 + 5.0, "temps align by index");
+        assert_eq!(hours[0].precip_pct, 10, "precip align by index");
+
+        // A canned 12-hour fixture (all after cutoff) returns exactly what is present,
+        // up to the cap — no cap trim (SPEC: fewer hours than cap is fine).
+        let twelve = serde_json::json!({
+            "hourly": {
+                "time": (5..17).map(|i| format!("2026-12-30T{:02}:00", i)).collect::<Vec<_>>(),
+                "temperature_2m": (5..17).map(|i| (i - 4) as f64).collect::<Vec<_>>(),
+            }
+        });
+        let h12 = hourly_from_json(&twelve, cutoff);
+        assert_eq!(h12.len(), 12, "12-entry fixture returns exactly what is present, untrimmed");
+        assert_eq!(h12.last().unwrap().temp_c, 12.0);
     }
 
     #[test]

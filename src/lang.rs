@@ -16,7 +16,7 @@ pub struct Texts {
     pub err: &'static str,
     pub loading_forecast: &'static str,
     pub no_forecast: &'static str,
-    pub next_12_hours: &'static str,
+    pub next_24_hours: &'static str,
     pub menu_force_update: &'static str,
     pub menu_clear_cache: &'static str,
     pub menu_settings: &'static str,
@@ -31,6 +31,7 @@ pub struct Texts {
     pub lbl_font_family: &'static str,
     pub lbl_font_size: &'static str,
     pub lbl_graph_scale: &'static str,
+    pub lbl_graph_text_size: &'static str,
     pub lbl_ui_size: &'static str,
     pub lbl_language: &'static str,
     pub lbl_show_pill: &'static str,
@@ -62,7 +63,7 @@ pub struct Texts {
     pub wd_thunder_hail: &'static str,
     pub lbl_graph_bold: &'static str,
     pub btn_7day: &'static str,
-    pub btn_12h: &'static str,
+    pub btn_24h: &'static str,
     pub daily_title: &'static str,
     pub today: &'static str,
     pub day_mon: &'static str,
@@ -79,7 +80,7 @@ pub const EN: Texts = Texts {
     err: "Err",
     loading_forecast: "Loading forecast...",
     no_forecast: "No forecast available",
-    next_12_hours: "Next 12 hours",
+    next_24_hours: "Next 24 hours",
     menu_force_update: "Force Update",
     menu_clear_cache: "Clear Cache",
     menu_settings: "Settings",
@@ -94,6 +95,7 @@ pub const EN: Texts = Texts {
     lbl_font_family: "Font family",
     lbl_font_size: "Font size (pt)",
     lbl_graph_scale: "Graph scale",
+    lbl_graph_text_size: "Graph text size",
     lbl_ui_size: "Interface size",
     lbl_language: "Language",
     lbl_show_pill: "Show pill in taskbar",
@@ -125,7 +127,7 @@ pub const EN: Texts = Texts {
     wd_thunder_hail: "Thunderstorm with hail",
     lbl_graph_bold: "Graph text bold",
     btn_7day: "7 days",
-    btn_12h: "12 hours",
+    btn_24h: "24 hours",
     daily_title: "7-Day Forecast",
     today: "Today",
     day_mon: "Mon",
@@ -142,7 +144,7 @@ pub const TR: Texts = Texts {
     err: "Hata",
     loading_forecast: "Tahmin yükleniyor...",
     no_forecast: "Tahmin yok",
-    next_12_hours: "Sonraki 12 saat",
+    next_24_hours: "Sonraki 24 saat",
     menu_force_update: "Şimdi Güncelle",
     menu_clear_cache: "Önbelleği Temizle",
     menu_settings: "Ayarlar",
@@ -157,6 +159,7 @@ pub const TR: Texts = Texts {
     lbl_font_family: "Yazı tipi",
     lbl_font_size: "Yazı boyutu (pt)",
     lbl_graph_scale: "Grafik ölçeği",
+    lbl_graph_text_size: "Grafik metni boyutu",
     lbl_ui_size: "Arayüz boyutu",
     lbl_language: "Dil",
     lbl_show_pill: "Görev çubuğunda pili göster",
@@ -188,7 +191,7 @@ pub const TR: Texts = Texts {
     wd_thunder_hail: "Dolu yağışlı fırtına",
     lbl_graph_bold: "Grafik metni kalın",
     btn_7day: "7 gün",
-    btn_12h: "12 saat",
+    btn_24h: "24 saat",
     daily_title: "7 Günlük Tahmin",
     today: "Bugün",
     day_mon: "Pzt",
@@ -336,7 +339,7 @@ mod tests {
         assert!(!TR.err.is_empty());
         assert!(!TR.loading_forecast.is_empty());
         assert!(!TR.no_forecast.is_empty());
-        assert!(!TR.next_12_hours.is_empty());
+        assert!(!TR.next_24_hours.is_empty());
         assert!(!TR.menu_force_update.is_empty());
         assert!(!TR.menu_clear_cache.is_empty());
         assert!(!TR.menu_settings.is_empty());
@@ -351,6 +354,7 @@ mod tests {
         assert!(!TR.lbl_font_family.is_empty());
         assert!(!TR.lbl_font_size.is_empty());
         assert!(!TR.lbl_graph_scale.is_empty());
+        assert!(!TR.lbl_graph_text_size.is_empty());
         assert!(!TR.lbl_ui_size.is_empty());
         assert!(!TR.lbl_language.is_empty());
         assert!(!TR.combo_auto.is_empty());
@@ -380,7 +384,7 @@ mod tests {
         assert!(!TR.wd_thunder.is_empty());
         assert!(!TR.lbl_graph_bold.is_empty());
         assert!(!TR.btn_7day.is_empty());
-        assert!(!TR.btn_12h.is_empty());
+        assert!(!TR.btn_24h.is_empty());
         assert!(!TR.daily_title.is_empty());
         assert!(!TR.today.is_empty());
         assert!(!TR.day_mon.is_empty());
@@ -394,9 +398,10 @@ mod tests {
 
     #[test]
     fn new_fields_non_empty_in_both_en_and_tr() {
+        assert!(!EN.lbl_graph_text_size.is_empty());
         assert!(!EN.lbl_graph_bold.is_empty());
         assert!(!EN.btn_7day.is_empty());
-        assert!(!EN.btn_12h.is_empty());
+        assert!(!EN.btn_24h.is_empty());
         assert!(!EN.daily_title.is_empty());
         assert!(!EN.today.is_empty());
         assert!(!EN.day_mon.is_empty());
@@ -406,9 +411,10 @@ mod tests {
         assert!(!EN.day_fri.is_empty());
         assert!(!EN.day_sat.is_empty());
         assert!(!EN.day_sun.is_empty());
+        assert!(!TR.lbl_graph_text_size.is_empty());
         assert!(!TR.lbl_graph_bold.is_empty());
         assert!(!TR.btn_7day.is_empty());
-        assert!(!TR.btn_12h.is_empty());
+        assert!(!TR.btn_24h.is_empty());
         assert!(!TR.daily_title.is_empty());
         assert!(!TR.today.is_empty());
         assert!(!TR.day_mon.is_empty());

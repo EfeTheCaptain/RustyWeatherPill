@@ -2,7 +2,7 @@
 //! tabs flattened into one page) on the TaskbarPray dialog foundation: Save persists through
 //! the host, Cancel reverts to the opening snapshot.
 
-use crate::config::Settings;
+use crate::config::{GRAPH_TEXT_SCALES, Settings};
 use crate::lang;
 use crate::native::displays;
 use crate::ui::controls::{self, ButtonKind};
@@ -46,9 +46,7 @@ const M: i32 = 24;
 const CTRL_H: i32 = 34;
 const ROW_H: i32 = 50;
 const SECTION_H: i32 = 22;
-const LBL_X: i32 = M;
 const LABEL_W: i32 = 176;
-const CTRL_X: i32 = LBL_X + LABEL_W + 8; // 208
 const CTRL_W: i32 = 220;
 const SMALL_W: i32 = 120;
 const TINY_W: i32 = 64;
@@ -57,6 +55,7 @@ const BTN_W: i32 = 128;
 const BTN_H: i32 = 36;
 const CLIENT_W: i32 = 585;
 const CLIENT_H: i32 = 922;
+const CTRL_RIGHT: i32 = 16 + (CLIENT_W - 32) - 40; // 529
 
 const ID_SAVE: i32 = 1001;
 const ID_CANCEL: i32 = 1002;
@@ -72,6 +71,7 @@ const ID_UI_LARGE: i32 = 1013;
 const ID_LANGUAGE: i32 = 1014;
 const ID_SHOW_PILL: i32 = 1015;
 const ID_GRAPH_BOLD: i32 = 1016;
+const ID_GRAPH_TEXT: i32 = 1017;
 
 const GRAPH_SCALES: [f32; 7] = [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
 const UI_SIZES: [&str; 3] = ["Small", "Medium", "Large"];
@@ -283,7 +283,6 @@ impl Dialog {
         let card_w = CLIENT_W - 32;
         let card_right = card_left + card_w;
         let inner_left = card_left + 20;   // 20px left padding
-        let inner_right = card_right - 40; // 40px right padding
         let inner_top_pad = 16;            // 16px inner top padding below card border
         let header_gap = 16;   // px between section header bottom and card top
         let bottom_pad = 20;   // px below last row to card bottom
@@ -295,7 +294,7 @@ impl Dialog {
         let card_top = y + self.s(header_gap);
         y = card_top + inner_top_pad;
         self.lbl(lang::texts().lbl_city, inner_left, y, LABEL_W, false);
-        let city_x = inner_right - CTRL_W;
+        let city_x = CTRL_RIGHT - CTRL_W;
         self.edit_at(ID_CITY, "", city_x, y, CTRL_W);
         let card_bottom = y + CTRL_H + bottom_pad;
         y = card_bottom + self.s(section_gap);
@@ -308,12 +307,12 @@ impl Dialog {
         y = card_top + inner_top_pad;
         // Horizontal offset row
         self.lbl(lang::texts().lbl_offset_x, inner_left, y, LABEL_W, false);
-        let off_x_x = inner_right - OFFSET_W;
+        let off_x_x = CTRL_RIGHT - OFFSET_W;
         self.edit_at(ID_OFFSET_X, "", off_x_x, y, OFFSET_W);
         y += ROW_H;
         // Vertical offset row
         self.lbl(lang::texts().lbl_offset_y, inner_left, y, LABEL_W, false);
-        let off_y_x = inner_right - OFFSET_W;
+        let off_y_x = CTRL_RIGHT - OFFSET_W;
         self.edit_at(ID_OFFSET_Y, "", off_y_x, y, OFFSET_W);
         let card_bottom = y + CTRL_H + bottom_pad;
         y = card_bottom + self.s(section_gap);
@@ -325,7 +324,7 @@ impl Dialog {
         let card_top = y + self.s(header_gap);
         y = card_top + inner_top_pad;
         self.lbl(lang::texts().lbl_font_family, inner_left, y, LABEL_W, false);
-        let font_x = inner_right - CTRL_W;
+        let font_x = CTRL_RIGHT - CTRL_W;
         let fonts = self.combo_at(ID_FONT, font_x, y, CTRL_W);
         for f in self.fonts.clone() {
             controls::combo_add(fonts, &f);
@@ -334,12 +333,12 @@ impl Dialog {
         y += ROW_H;
 
         self.lbl(lang::texts().lbl_font_size, inner_left, y, LABEL_W, false);
-        let font_size_x = inner_right - TINY_W;
+        let font_size_x = CTRL_RIGHT - TINY_W;
         self.edit_at(ID_FONT_SIZE, "", font_size_x, y, TINY_W);
         y += ROW_H;
 
         self.lbl(lang::texts().lbl_graph_scale, inner_left, y, LABEL_W, false);
-        let graph_x = inner_right - SMALL_W;
+        let graph_x = CTRL_RIGHT - SMALL_W;
         let graph = self.combo_at(ID_GRAPH, graph_x, y, SMALL_W);
         for g in GRAPH_SCALES {
             controls::combo_add(graph, &format!("{:.2}x", g));
@@ -347,15 +346,31 @@ impl Dialog {
         controls::combo_set_dropped_width(graph, 220);
         y += ROW_H;
 
+        // Graph text size row: label left, combo right edge at CTRL_RIGHT.
+        self.lbl(lang::texts().lbl_graph_text_size, inner_left, y, LABEL_W, false);
+        let text_x = CTRL_RIGHT - SMALL_W;
+        let text_combo = self.combo_at(ID_GRAPH_TEXT, text_x, y, SMALL_W);
+        for (i, _scale) in GRAPH_TEXT_SCALES.iter().enumerate() {
+            let label = match i {
+                0 => lang::texts().small,
+                1 => lang::texts().medium,
+                _ => lang::texts().large,
+            };
+            controls::combo_add(text_combo, label);
+        }
+        controls::combo_set_dropped_width(text_combo, 220);
+        y += ROW_H;
+
         self.lbl(lang::texts().lbl_ui_size, inner_left, y, LABEL_W, false);
         let bw = 88;
         let gap = 10;
-        self.btn_at(ID_UI_SMALL, lang::texts().small, CTRL_X, y, bw, 32);
-        self.btn_at(ID_UI_MEDIUM, lang::texts().medium, CTRL_X + bw + gap, y, bw, 32);
-        self.btn_at(ID_UI_LARGE, lang::texts().large, CTRL_X + 2 * (bw + gap), y, bw, 32);
+        let ui_x = CTRL_RIGHT - (3 * bw + 2 * gap);
+        self.btn_at(ID_UI_SMALL, lang::texts().small, ui_x, y, bw, 32);
+        self.btn_at(ID_UI_MEDIUM, lang::texts().medium, ui_x + bw + gap, y, bw, 32);
+        self.btn_at(ID_UI_LARGE, lang::texts().large, ui_x + 2 * (bw + gap), y, bw, 32);
         y += ROW_H;
         self.lbl(lang::texts().lbl_language, inner_left, y, LABEL_W, false);
-        let lang = self.combo_at(ID_LANGUAGE, inner_right - SMALL_W, y, SMALL_W);
+        let lang = self.combo_at(ID_LANGUAGE, CTRL_RIGHT - SMALL_W, y, SMALL_W);
         controls::combo_add(lang, lang::texts().combo_auto);
         controls::combo_add(lang, lang::texts().combo_english);
         controls::combo_add(lang, lang::texts().combo_turkish);
@@ -367,16 +382,20 @@ impl Dialog {
             lang::texts().lbl_show_pill,
             (96.0 * self.scale) as u32,
         ) + 24)
-            .clamp(0, CLIENT_W - CTRL_X - M);
-        self.btn_at(ID_SHOW_PILL, lang::texts().lbl_show_pill, CTRL_X, y, pill_w, 32);
+            .clamp(0, CTRL_RIGHT - 220);
+        let pill_x = CTRL_RIGHT - pill_w;
+        self.btn_at(ID_SHOW_PILL, lang::texts().lbl_show_pill, pill_x, y, pill_w, 32);
+        // Advance past the pill row so the bold toggle sits below it (no overlap).
+        y += ROW_H;
         // graph text bold: same self-labelled toggle pattern, placed after the pill row.
         let bold_w = (controls::measure_text_at_dpi(
             self.font,
             lang::texts().lbl_graph_bold,
             (96.0 * self.scale) as u32,
         ) + 24)
-            .clamp(0, CLIENT_W - CTRL_X - M);
-        self.btn_at(ID_GRAPH_BOLD, lang::texts().lbl_graph_bold, CTRL_X, y, bold_w, 32);
+            .clamp(0, CTRL_RIGHT - 220);
+        let bold_x = CTRL_RIGHT - bold_w;
+        self.btn_at(ID_GRAPH_BOLD, lang::texts().lbl_graph_bold, bold_x, y, bold_w, 32);
         let card_bottom = y + 32 + bottom_pad;
         y = card_bottom + self.s(section_gap);
         self.section_cards[2] = RECT { left: card_left, top: card_top, right: card_right, bottom: card_bottom };
@@ -414,6 +433,8 @@ impl Dialog {
         controls::combo_set(item(ID_FONT), font_sel as i32);
         let graph_i = nearest_scale(cfg.graph_w as f32);
         controls::combo_set(item(ID_GRAPH), graph_i as i32);
+        let text_i = nearest_text_scale(cfg.graph_text_scale);
+        controls::combo_set(item(ID_GRAPH_TEXT), text_i as i32);
         let ui_i = UI_SIZES
             .iter()
             .position(|s| s.eq_ignore_ascii_case(&cfg.ui_size))
@@ -470,6 +491,11 @@ impl Dialog {
             graph_w = (480.0 * scale).round() as i32;
             graph_h = (240.0 * scale).round() as i32;
         }
+        let mut graph_text_scale = self.host().cfg().graph_text_scale;
+        let text_i = controls::combo_sel(self.item(ID_GRAPH_TEXT));
+        if (0..GRAPH_TEXT_SCALES.len() as i32).contains(&text_i) {
+            graph_text_scale = GRAPH_TEXT_SCALES[text_i as usize];
+        }
         let ui_size = UI_SIZES[self.ui_size_sel].to_string();
 
         let lang_sel = controls::combo_sel(self.item(ID_LANGUAGE));
@@ -495,6 +521,7 @@ impl Dialog {
         cfg.graph_h = graph_h;
         cfg.show_pill = show_pill;
         cfg.graph_text_bold = bold;
+        cfg.graph_text_scale = graph_text_scale;
         cfg.sanitize();
         let lang_changed = lang::resolve(&cfg.language) != was_lang;
         self.host().apply_live(&old_cfg);
@@ -513,6 +540,7 @@ impl Dialog {
             t.lbl_font_family,
             t.lbl_font_size,
             t.lbl_graph_scale,
+            t.lbl_graph_text_size,
             t.lbl_ui_size,
             t.lbl_language,
         ];
@@ -541,6 +569,13 @@ impl Dialog {
         controls::combo_add(lang_h, t.combo_english);
         controls::combo_add(lang_h, t.combo_turkish);
         controls::combo_set(lang_h, sel);
+        let text_h = self.item(ID_GRAPH_TEXT);
+        let text_sel = controls::combo_sel(text_h);
+        controls::combo_clear(text_h);
+        controls::combo_add(text_h, t.small);
+        controls::combo_add(text_h, t.medium);
+        controls::combo_add(text_h, t.large);
+        controls::combo_set(text_h, text_sel);
         self.resize_show_pill();
         self.resize_self_labelled(ID_GRAPH_BOLD, lang::texts().lbl_graph_bold);
         unsafe {
@@ -554,7 +589,7 @@ impl Dialog {
             return;
         }
         let w = (controls::measure_text_at_dpi(self.font, text, (96.0 * self.scale) as u32) + 24)
-            .clamp(0, CLIENT_W - CTRL_X - M);
+            .clamp(0, CTRL_RIGHT - 220);
         unsafe {
             let mut r = RECT::default();
             if GetWindowRect(h, &mut r).is_err() {
@@ -562,7 +597,9 @@ impl Dialog {
             }
             let mut pt = POINT { x: r.left, y: r.top };
             let _ = ScreenToClient(self.hwnd, &mut pt);
-            let _ = MoveWindow(h, pt.x, pt.y, self.s(w), self.s(32), true);
+            // Pin the right edge at CTRL_RIGHT: x = CTRL_RIGHT - w (preserve the current y).
+            let x = CTRL_RIGHT - w;
+            let _ = MoveWindow(h, x, pt.y, self.s(w), self.s(32), true);
         }
     }
 
@@ -608,6 +645,16 @@ fn nearest_scale(graph_w: f32) -> usize {
     let mut best = 0;
     for (i, s) in GRAPH_SCALES.iter().enumerate() {
         if (s - scale).abs() < (GRAPH_SCALES[best] - scale).abs() {
+            best = i;
+        }
+    }
+    best
+}
+
+fn nearest_text_scale(scale: f32) -> usize {
+    let mut best = 0;
+    for (i, s) in GRAPH_TEXT_SCALES.iter().enumerate() {
+        if (s - scale).abs() < (GRAPH_TEXT_SCALES[best] - scale).abs() {
             best = i;
         }
     }

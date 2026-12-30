@@ -174,6 +174,7 @@ impl App {
             &self.cfg.city,
             &desc,
             self.cfg.graph_text_bold,
+            self.cfg.graph_text_scale,
             self.client.clone(),
             gw,
             gh,

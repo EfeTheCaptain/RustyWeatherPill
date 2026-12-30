@@ -37,7 +37,7 @@ const WEEK_TOP: i32 = 32;
 /// The payload posted by the worker: hourly and daily lists. Posted TWICE (see
 /// `Forecast::new`): payload #1 carries the hours (daily empty) as soon as the hourly
 /// fetch returns (only if the hourly fetch produced hours); payload #2 carries the
-/// hours (as fetched) plus the days after the daily fetch. The 12-hour graph
+/// hours (as fetched) plus the days after the daily fetch. The 24-hour graph
 /// therefore appears without waiting on the daily fetch.
 pub struct ForecastPayload {
     pub hours: Vec<HourlyEntry>,
@@ -62,9 +62,30 @@ fn effective_view(view: ForecastView, has_hours: bool, has_days: bool) -> Option
     }
 }
 
-/// Row height for the week view: `(ch - WEEK_TOP - 4) / 7`, clamped to 16px minimum.
-fn week_row_h(ch: i32) -> i32 {
-    ((ch - WEEK_TOP - 4) / 7).max(16)
+/// Island width and x per SPEC 2: w = (cw - 2*8 - 6*6) / 7 (8px outer margins,
+/// 6px gaps); x = 8 + i * (w + 6).
+fn week_island_x_w(cw: i32, i: usize) -> (f32, f32) {
+    let w = (cw as f32 - 2.0 * 8.0 - 6.0 * 6.0) / 7.0;
+    let x = 8.0 + i as f32 * (w + 6.0);
+    (w, x)
+}
+
+/// Description shows only when the island is at least 56 px wide (SPEC 2).
+fn week_show_desc(island_w: f32) -> bool {
+    island_w >= 56.0
+}
+
+/// Top of the vertical slot block inside an island (SPEC 2).
+fn week_block_start(island_h: f32, line_h: f32, slots: usize) -> f32 {
+    ((island_h - slots as f32 * line_h) / 2.0).max(2.0)
+}
+
+/// Hour-label thinning step: max(1, ceil(56/spacing)) (SPEC 3.2).
+fn hour_label_step(spacing: f32) -> usize {
+    if !(spacing > 0.0) {
+        return 1;
+    }
+    ((56.0 / spacing).ceil() as usize).max(1)
 }
 
 /// Day-label helper: row 0 is "Today"; later rows are "Tue 30"-style (weekday short + day).
@@ -91,7 +112,7 @@ fn weekday_label(t: &lang::Texts, weekday: u32) -> &'static str {
 const PRECIP_BAND_HEIGHT: i32 = 30;
 const LABEL_HEIGHT: i32 = 16;
 const GRIP_SIZE_PX: i32 = 26;
-const DAILY_BTN_W: i32 = 64;
+const DAILY_BTN_W: i32 = 72;
 const DAILY_BTN_H: i32 = 20;
 const MIN_W: i32 = 320;
 const MIN_H: i32 = 190;
@@ -142,6 +163,7 @@ pub struct Forecast {
     font_status: Font,
     font_precip: Font,
     fmt: StringFormat,
+    text_scale: f32,
     dpi: f32,
     buffer: Option<Bitmap>,
     measure_bmp: Bitmap,
@@ -163,6 +185,7 @@ impl Forecast {
         city: &str,
         weather_desc: &str,
         bold: bool,
+        text_scale: f32,
         client: Arc<Client>,
         w: i32,
         h: i32,
@@ -180,11 +203,12 @@ impl Forecast {
             status: lang::texts().loading_forecast.into(),
             down_in_grip: false,
             down_in_btn: false,
-            font_header: Font::new_pt("Segoe UI", 8.5, gdip::STYLE_BOLD),
-            font_label: Font::new_pt("Segoe UI", 7.5, font_style),
-            font_status: Font::new_pt("Segoe UI", 9.0, font_style),
-            font_precip: Font::new_pt("Segoe UI", 7.0, font_style),
+            font_header: Font::new_pt("Segoe UI", 8.5 * text_scale, gdip::STYLE_BOLD),
+            font_label: Font::new_pt("Segoe UI", 7.5 * text_scale, font_style),
+            font_status: Font::new_pt("Segoe UI", 9.0 * text_scale, font_style),
+            font_precip: Font::new_pt("Segoe UI", 7.0 * text_scale, font_style),
             fmt: StringFormat::new(gdip::ALIGN_NEAR, gdip::ALIGN_NEAR),
+            text_scale,
             dpi: 96.0,
             buffer: None,
             measure_bmp: Bitmap::new(1, 1),
@@ -288,7 +312,7 @@ impl Forecast {
         self.invalidate();
     }
 
-    /// Button draw: label shows the other view (Graph -> "7 days", Week -> "12 hours").
+    /// Button draw: label shows the other view (Graph -> "7 days", Week -> "24 hours").
     fn draw_switch_button(&self, g: &Graphics) {
         if !self.switch_enabled() {
             return;
@@ -300,7 +324,7 @@ impl Forecast {
         g.fill_rounded(&SolidBrush::new(GRID), inset_r, 4.0);
         let btn_text = match self.view {
             ForecastView::Graph => lang::texts().btn_7day,
-            ForecastView::Week => lang::texts().btn_12h,
+            ForecastView::Week => lang::texts().btn_24h,
         };
         let btn_fmt = StringFormat::new(gdip::ALIGN_CENTER, gdip::ALIGN_CENTER);
         let header_brush = SolidBrush::new(LABEL_COLOR);
@@ -429,7 +453,7 @@ impl Forecast {
         }
     }
 
-    /// Week view (SPEC 3.4): 7-day rows in the same window, same size, same palette.
+    /// Week view (SPEC 2): 7 bordered day columns (islands), one per day.
     fn draw_week(&self, g: &Graphics) {
         let cw = self.client_w();
         let ch = self.client_h();
@@ -443,31 +467,46 @@ impl Forecast {
         // Separator at y=28.
         let sep_pen = gdip::Pen::new(GRID, 1.0);
         g.draw_line(&sep_pen, 14.0, 28.0, cw as f32 - 14.0, 28.0);
-        let row_h = week_row_h(ch);
-        let row_fmt = StringFormat::new(gdip::ALIGN_NEAR, gdip::ALIGN_NEAR);
-        let row_fmt_far = StringFormat::new(gdip::ALIGN_FAR, gdip::ALIGN_NEAR);
-        let desc_fmt = gdip::StringFormat::new_no_wrap_ellipsis();
+        // Island band: y0 = WEEK_TOP, height = ch - 6 - 32 (bottom margin 6).
+        let y0 = WEEK_TOP as f32;
+        let h = ch as f32 - 6.0 - WEEK_TOP as f32;
+        let line_h = 18.0 * self.text_scale;
+        let cf = gdip::StringFormat::new_center_no_wrap_ellipsis();
         let day_brush = SolidBrush::new(LABEL_COLOR);
         let text_brush = SolidBrush::new(0xFFFFFFFF);
         for (i, d) in self.days.iter().enumerate() {
-            let top = WEEK_TOP + i as i32 * row_h;
-            let ty = top as f32 + (row_h - 16) as f32 / 2.0;
-            // Day label: row 0 is "Today", later rows "Wed 30"-style.
-            let day_text = row_label(&t, i, d.rd);
-            g.draw_string(&day_text, &self.font_label, &day_brush, gdip::rectf(14.0, ty, 96.0, 16.0), &row_fmt);
-            // Description (hidden below 360 px window width).
-            if cw >= 360 {
-                let desc = lang::weather_description(d.code);
-                g.draw_string(desc, &self.font_label, &text_brush, gdip::rectf(112.0, ty, cw as f32 - 268.0, 16.0), &desc_fmt);
+            let (w, x) = week_island_x_w(cw, i);
+            if w <= 0.0 {
+                continue;
             }
-            // Temps: min° / max°.
+            // Island card: AXIS outer / GRID inner (switch-button stroke pattern, radius 6/5).
+            g.fill_rounded(&SolidBrush::new(AXIS), gdip::rectf(x, y0, w, h), 6.0);
+            g.fill_rounded(&SolidBrush::new(GRID), gdip::rectf(x + 1.0, y0 + 1.0, w - 2.0, h - 2.0), 5.0);
+            let show_desc = week_show_desc(w);
+            let slots = if show_desc { 4 } else { 3 };
+            let ys = y0 + week_block_start(h, line_h, slots);
+            // Content block, horizontally centered, inset 4px each side.
+            let block_x = x + 4.0;
+            let block_w = (w - 8.0).max(0.0);
+            // 1. day label — row_label, font_label, LABEL_COLOR.
+            let day_text = row_label(&t, i, d.rd);
+            g.draw_string(&day_text, &self.font_label, &day_brush, gdip::rectf(block_x, ys, block_w, line_h), &cf);
+            // 2. description — font_label, white; only when the island is wide enough.
+            if show_desc {
+                let desc = lang::weather_description(d.code);
+                g.draw_string(desc, &self.font_label, &text_brush, gdip::rectf(block_x, ys + line_h, block_w, line_h), &cf);
+            }
+            // 3. temps — font_status (larger), white.
+            let temps_k = if show_desc { 2 } else { 1 };
+            let temps_y = ys + temps_k as f32 * line_h;
             let temps = format!("{:.0}° / {:.0}°", d.t_min, d.t_max);
-            g.draw_string(&temps, &self.font_label, &text_brush, gdip::rectf(cw as f32 - 14.0 - 46.0 - 90.0, ty, 90.0, 16.0), &row_fmt_far);
-            // Precip % via precip_color.
+            g.draw_string(&temps, &self.font_status, &text_brush, gdip::rectf(block_x, temps_y, block_w, line_h), &cf);
+            // 4. precip % via precip_color.
+            let precip_k = if show_desc { 3 } else { 2 };
+            let precip_y = ys + precip_k as f32 * line_h;
             let pct = format!("{}%", d.precip_pct);
-            g.draw_string(&pct, &self.font_label, &SolidBrush::new(precip_color(d.precip_pct)), gdip::rectf(cw as f32 - 14.0 - 40.0, ty, 40.0, 16.0), &row_fmt_far);
-            // Hairline between rows.
-            g.draw_line(&sep_pen, 14.0, (top + row_h - 1) as f32, cw as f32 - 14.0, (top + row_h - 1) as f32);
+            let pct_brush = SolidBrush::new(precip_color(d.precip_pct));
+            g.draw_string(&pct, &self.font_label, &pct_brush, gdip::rectf(block_x, precip_y, block_w, line_h), &cf);
         }
         // Switch button (top-right), same as the graph view.
         self.draw_switch_button(g);
@@ -487,7 +526,7 @@ impl Forecast {
     fn draw_graph(&self, g: &Graphics) {
         let cw = self.client_w() as f32;
         let ch = self.client_h() as f32;
-        let pad_left = 34.0;
+        let pad_left = 34.0 * self.text_scale;
         let pad_right = 14.0;
 
         let precip_top = ch - LABEL_HEIGHT as f32 - PRECIP_BAND_HEIGHT as f32;
@@ -499,6 +538,8 @@ impl Forecast {
         let n = self.hours.len();
         let mut xs = vec![0.0f32; n];
         let spacing = plot_w / ((n.saturating_sub(1)).max(1) as f32);
+        // Hour labels and precip % texts are thinned: only every `step`-th point (SPEC 3.2).
+        let step = hour_label_step(spacing);
 
         let mut t_min = f64::MAX;
         let mut t_max = f64::MIN;
@@ -522,7 +563,7 @@ impl Forecast {
 
         // header
         let header_brush = SolidBrush::new(LABEL_COLOR);
-        let header = format!("{} — {} - {}", self.weather_desc, lang::texts().next_12_hours, self.city);
+        let header = format!("{} — {} - {}", self.weather_desc, lang::texts().next_24_hours, self.city);
         let header_fmt = StringFormat::new(gdip::ALIGN_NEAR, gdip::ALIGN_CENTER);
         g.draw_string(&header, &self.font_header, &header_brush, gdip::rectf(plot_l, 5.0, plot_w - DAILY_BTN_W as f32 - 10.0, 20.0), &header_fmt);
         let (uw, uh) = measure.measure_string("°C", &self.font_label);
@@ -584,7 +625,7 @@ impl Forecast {
             if i == i_max || i == i_min {
                 let text = format!("{}°", self.hours[i].temp_c.round());
                 let (tw, th) = measure.measure_string(&text, &self.font_label);
-                g.draw_string(&text, &self.font_label, &annotation_brush, gdip::rectf(px - tw / 2.0, py - 16.0, tw + 2.0, th), &self.fmt);
+                g.draw_string(&text, &self.font_label, &annotation_brush, gdip::rectf(px - tw / 2.0, py - 16.0 * self.text_scale, tw + 2.0, th), &self.fmt);
             }
         }
 
@@ -608,13 +649,18 @@ impl Forecast {
                 let bar_brush = SolidBrush::new(precip_color(pct));
                 g.fill_rect(&bar_brush, xs[i] - bar_w / 2.0, baseline - bar_h, bar_w, bar_h);
             }
-            let text = format!("{}%", pct);
-            let (tw, th) = measure.measure_string(&text, &self.font_precip);
-            g.draw_string(&text, &self.font_precip, &pct_brush, gdip::rectf(xs[i] - tw / 2.0, plot_bottom + 3.0, tw + 2.0, th), &self.fmt);
+            if i % step == 0 {
+                let text = format!("{}%", pct);
+                let (tw, th) = measure.measure_string(&text, &self.font_precip);
+                g.draw_string(&text, &self.font_precip, &pct_brush, gdip::rectf(xs[i] - tw / 2.0, plot_bottom + 3.0, tw + 2.0, th), &self.fmt);
+            }
         }
 
-        // hour labels
+        // hour labels (thinned: only every `step`-th point, SPEC 3.2)
         for (i, e) in self.hours.iter().enumerate() {
+            if i % step != 0 {
+                continue;
+            }
             let text = e.label();
             let (tw, th) = measure.measure_string(&text, &self.font_label);
             g.draw_string(&text, &self.font_label, &label_brush, gdip::rectf(xs[i] - tw / 2.0, ch - LABEL_HEIGHT as f32 + 1.0, tw + 2.0, th), &self.fmt);
@@ -737,7 +783,7 @@ fn worst_case_header_length_report() {
     // Longest TR weather description (wd_thunder_hail after Edit 3).
     let longest = "Dolu yağışlı gök gürültülü fırtına";
     // Build the header exactly as draw_graph does.
-    let header = format!("{} — {} - {}", longest, lang::texts().next_12_hours, "İstanbul");
+    let header = format!("{} — {} - {}", longest, lang::texts().next_24_hours, "İstanbul");
     // Char count (UTF-16 code units via encode_utf16, same as measure_string path).
     let u16_len = longest.encode_utf16().count();
     let header_u16_len = header.encode_utf16().count();
@@ -813,10 +859,70 @@ fn effective_view_matrix() {
 }
 
 #[test]
-fn week_row_h_fits_window() {
-    assert_eq!(week_row_h(190), 22);
-    assert_eq!(week_row_h(240), 29);
-    assert_eq!(week_row_h(100), 16);
+fn hour_label_step_thresholds() {
+    // step = max(1, ceil(56.0/spacing)).
+    assert_eq!(hour_label_step(56.0), 1);
+    assert_eq!(hour_label_step(40.0), 2);
+    assert_eq!(hour_label_step(28.0), 2);
+    assert_eq!(hour_label_step(18.78), 3);
+    assert_eq!(hour_label_step(14.0), 4);
+    assert_eq!(hour_label_step(8.0), 7);
+    assert_eq!(hour_label_step(0.0), 1);
+}
+
+#[test]
+fn week_island_geometry() {
+    // w = (cw - 2*8 - 6*6) / 7; x = 8 + i*(w+6); island right edge = cw - 8.
+    for &cw in &[480, 320] {
+        let w = (cw as f32 - 2.0 * 8.0 - 6.0 * 6.0) / 7.0;
+        // 7w + 6*6 + 2*8 == cw within 0.01.
+        assert!(((7.0 * w + 6.0 * 6.0 + 2.0 * 8.0) - cw as f32).abs() < 0.01);
+        for i in 0..7 {
+            let (wi, xi) = week_island_x_w(cw, i);
+            assert!((wi - w).abs() < 0.01, "island width mismatch at cw={cw} i={i}");
+            assert!((xi - (8.0 + i as f32 * (w + 6.0))).abs() < 0.01, "island x mismatch at cw={cw} i={i}");
+            // island right edge = x + w = cw - 8
+            assert!((xi + wi) <= (cw as f32 - 8.0) + 0.01, "right edge overflow cw={cw} i={i}");
+    if i == 6 {
+assert!((xi + wi - (cw as f32 - 8.0)).abs() < 0.01, "last island right edge mismatch cw={cw}");
+    }
+        }
+    }
+    // Degenerate client width -> w <= 0 (island content skipped).
+    let (w, _) = week_island_x_w(20, 0);
+    assert!(w <= 0.0);
+}
+
+#[test]
+fn week_columns_desc_threshold_and_centering() {
+    // Description shows only when the island is at least 56 px wide (SPEC 2).
+    assert!(!week_show_desc(55.9));
+    assert!(week_show_desc(56.0));
+    // block_start: ((h - slots*line_h) / 2).max(2.0)
+    assert!((week_block_start(202.0, 24.3, 4) - 52.4).abs() < 0.01);
+    assert_eq!(week_block_start(100.0, 24.3, 4), 2.0);
+    // slots=3 case (MIN_W=320 -> island ~38.29 -> desc hidden).
+    let h = 152.0;
+    let line_h = 31.5;
+    assert!((week_block_start(h, line_h, 3) - ((h - 3.0 * line_h) / 2.0)).abs() < 0.01);
+}
+
+#[test]
+fn graph_label_width_report() {
+    // Measures "14:00" (hour label) and "100%" (precip %) per text scale via a
+    // 1x1 measure bitmap; prints for LOG.md, soft-asserts <= 56px (SPEC 3.2 floor).
+    let bmp = Bitmap::new(1, 1);
+    let g = Graphics::from_bitmap(&bmp);
+    for s in [1.0f32, 1.35, 1.75] {
+        let label_font = Font::new_pt("Segoe UI", 7.5 * s, gdip::STYLE_REGULAR);
+        let (lw, _) = g.measure_string("14:00", &label_font);
+        println!("graph label width: scale={s} 14:00 -> {lw:.1}px");
+        let precip_font = Font::new_pt("Segoe UI", 7.0 * s, gdip::STYLE_REGULAR);
+        let (pw, _) = g.measure_string("100%", &precip_font);
+        println!("graph label width: scale={s} 100% -> {pw:.1}px");
+        assert!(lw <= 56.0, "14:00 wider than the 56px floor at scale {s}: {lw}");
+        assert!(pw <= 56.0, "100% wider than the 56px floor at scale {s}: {pw}");
+    }
 }
 
 #[test]

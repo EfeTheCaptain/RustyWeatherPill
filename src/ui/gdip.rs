@@ -340,6 +340,21 @@ impl StringFormat {
         }
         Self(f)
     }
+
+    /// Centered no-wrap format with ellipsis trimming: both aligns CENTER (SPEC 3.3).
+    pub fn new_center_no_wrap_ellipsis() -> Self {
+        init();
+        let mut f: *mut GpStringFormat = std::ptr::null_mut();
+        unsafe {
+            let _ = GdipCreateStringFormat(0, 0, &mut f);
+            let _ = GdipSetStringFormatAlign(f, ALIGN_CENTER);
+            let _ = GdipSetStringFormatLineAlign(f, ALIGN_CENTER);
+            // StringFormatFlagsNoWrap = 4096; StringTrimmingEllipsisCharacter = 3.
+            let _ = GdipSetStringFormatFlags(f, 4096);
+            let _ = GdipSetStringFormatTrimming(f, StringTrimmingEllipsisCharacter);
+        }
+        Self(f)
+    }
 }
 
 impl Drop for StringFormat {
