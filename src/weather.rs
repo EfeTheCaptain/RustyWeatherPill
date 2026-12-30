@@ -357,7 +357,7 @@ impl Client {
     /// Geocode via Open-Meteo, reusing coords while the city is unchanged.
     fn resolve_city(&self, city: &str) -> Option<Geo> {
         {
-            let memo = self.memo.lock().unwrap();
+            let memo = self.memo.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(g) = memo.as_ref() {
                 if g.city == city {
                     return Some(g.clone());
@@ -377,7 +377,7 @@ impl Client {
         if lat == 0.0 && lon == 0.0 {
             return None;
         }
-        self.memo.lock().unwrap().clone()
+        self.memo.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// 0/0 means "not a place" and is never remembered (WeatherPill.RememberCoords).
@@ -385,7 +385,7 @@ impl Client {
         if lat == 0.0 && lon == 0.0 {
             return;
         }
-        *self.memo.lock().unwrap() = Some(Geo { city: city.to_string(), lat, lon });
+        *self.memo.lock().unwrap_or_else(|e| e.into_inner()) = Some(Geo { city: city.to_string(), lat, lon });
     }
 }
 
