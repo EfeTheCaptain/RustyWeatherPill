@@ -11,18 +11,18 @@ use crate::ui::window::{self, WindowHandler};
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
-use windows::Win32::Graphics::Gdi::{DeleteObject, DrawTextW, HFONT, HDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, DT_LEFT, DT_NOCLIP, DT_SINGLELINE, DT_WORDBREAK};
+use windows::Win32::Graphics::Gdi::{CreatePen, DeleteObject, DrawTextW, HFONT, HDC, Polyline, SelectObject, SetBkMode, SetTextColor, PS_SOLID, TRANSPARENT, DT_LEFT, DT_NOCLIP, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, DestroyWindow, DispatchMessageW, GetMessageW, GetWindowRect,
-    IsDialogMessageW, MessageBoxW, MoveWindow, PostQuitMessage,
+    IsDialogMessageW, MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage,
     SetForegroundWindow, ShowWindow, TranslateMessage,
     MB_ICONWARNING, MB_OK, MESSAGEBOX_STYLE, MSG, SW_SHOW, WM_CLOSE,
     WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
-    WM_DRAWITEM, WM_ERASEBKGND, WM_KEYDOWN, WS_CAPTION, WS_EX_DLGMODALFRAME,
+    WM_APP, WM_DRAWITEM, WM_ERASEBKGND, WM_KEYDOWN, WS_CAPTION, WS_EX_DLGMODALFRAME,
     WS_EX_TOPMOST, WS_SYSMENU,
 };
 
@@ -41,22 +41,29 @@ pub trait SettingsHost {
 }
 
 // Layout: compact, balanced settings page with consistent alignment and proportions.
-// Dimensions are logical 96-DPI units; Dialog::s() applies the monitor DPI scale on top.
-const M: i32 = 24;
-const CTRL_H: i32 = 34;
-const ROW_H: i32 = 50;
-const SECTION_H: i32 = 22;
+// Dimensions are logical 96-DPI units; Dialog::s() applies the monitor DPI scale and the
+// Interface size scale on top.
+const M: i32 = 20;
+const CTRL_H: i32 = 32;
+const ROW_H: i32 = 45;
+const SECTION_H: i32 = 20;
 const LABEL_W: i32 = 176;
 const CTRL_W: i32 = 220;
 const SMALL_W: i32 = 120;
 const TINY_W: i32 = 64;
 const OFFSET_W: i32 = 80;
 const BTN_W: i32 = 128;
-const BTN_H: i32 = 36;
+const BTN_H: i32 = 34;
 const CLIENT_W: i32 = 585;
-const CLIENT_H: i32 = 922;
-const CTRL_RIGHT: i32 = 16 + (CLIENT_W - 32) - 40; // 529
+// Content height at scale 1.0: M + 3 sections + tip row + action row + M (mirrors build()).
+const CLIENT_H: i32 = 789;
+const CARD_LEFT: i32 = 16;
+const CARD_W: i32 = CLIENT_W - 32;
+const INNER_LEFT: i32 = CARD_LEFT + 20;
+const CTRL_RIGHT: i32 = CARD_LEFT + CARD_W - 40; // 529
 
+/// Deferred UI rebuild after Save changes Interface size (posted, never inside a button click).
+const WM_APP_REBUILD: u32 = WM_APP + 21;
 const ID_SAVE: i32 = 1001;
 const ID_CANCEL: i32 = 1002;
 const ID_CITY: i32 = 1003;
@@ -80,12 +87,18 @@ struct Dialog {
     host: *mut dyn SettingsHost,
     hwnd: HWND,
     result: Option<SettingsResult>,
+    /// Physical layout scale: monitor DPI scale * interface-size scale (fit to work area).
     scale: f32,
+    dpi: u32,
+    ui_scale: f32,
+    font_pt: f32,
     brushes: controls::Brushes,
     font: HFONT,
     header_font: HFONT,
     tip_font: HFONT,
     tip_rect: RECT,
+    tick_rect: RECT,
+    saved_tick: bool,
     section_cards: [RECT; 3],
     section_headers: [RECT; 3],
     fonts: Vec<String>,
@@ -93,6 +106,16 @@ struct Dialog {
     show_pill_sel: bool,
     bold_sel: bool,
     label_hwnds: Vec<HWND>,
+    children: Vec<HWND>,
+}
+
+/// Desired (font point size, layout scale) for each Interface size preset.
+fn ui_metrics(ui_size: &str) -> (f32, f32) {
+    match ui_size {
+        "Small" => (12.0, 0.88),
+        "Large" => (16.0, 1.14),
+        _ => (14.0, 1.0),
+    }
 }
 
 /// Modal settings dialog on the current thread (nested message loop).
@@ -100,25 +123,21 @@ pub fn run(host: &mut dyn SettingsHost) -> SettingsResult {
     // Erase the borrow lifetime; the nested modal loop below keeps `host` alive and on-thread.
     let host_ptr: *mut dyn SettingsHost = unsafe { std::mem::transmute(host) };
 
-    // Dialog font size from the user's UI size preference (separate from pill text size).
-    let font_pt = unsafe {
-        match (*host_ptr).cfg().ui_size.as_str() {
-            "Small" => 12.0,
-            "Large" => 16.0,
-            _ => 14.0,
-        }
-    };
-
     let mut dlg = Box::new(Dialog {
         host: host_ptr,
         hwnd: HWND::default(),
         result: None,
         scale: 1.0,
+        dpi: 96,
+        ui_scale: 1.0,
+        font_pt: 14.0,
         brushes: controls::Brushes::new(),
         font: HFONT::default(),
         header_font: HFONT::default(),
         tip_font: HFONT::default(),
         tip_rect: RECT::default(),
+        tick_rect: RECT::default(),
+        saved_tick: false,
         section_cards: [RECT::default(); 3],
         section_headers: [RECT::default(); 3],
         fonts: controls::font_families(),
@@ -126,6 +145,7 @@ pub fn run(host: &mut dyn SettingsHost) -> SettingsResult {
         show_pill_sel: false,
         bold_sel: false,
         label_hwnds: Vec::new(),
+        children: Vec::new(),
     });
 
     let hwnd = window::create(
@@ -167,14 +187,11 @@ pub fn run(host: &mut dyn SettingsHost) -> SettingsResult {
         }
     }
 
-    let dpi = unsafe { GetDpiForWindow(hwnd) };
-    let dpi_scale = if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 };
-    dlg.scale = dpi_scale;
-    dlg.font = controls::ui_font(&theme::family(), font_pt, false, false, dpi.max(96));
-    dlg.tip_font = controls::ui_font(&theme::family(), 10.0, false, true, dpi.max(96));
-    dlg.header_font = controls::ui_font(&theme::family(), 11.0, false, false, dpi.max(96));
-    dlg.place_window();
+    dlg.dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+    dlg.recompute_metrics();
+    dlg.create_fonts();
     dlg.build();
+    dlg.place_window();
     dlg.load_values();
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
@@ -200,17 +217,7 @@ pub fn run(host: &mut dyn SettingsHost) -> SettingsResult {
 
 impl Drop for Dialog {
     fn drop(&mut self) {
-        unsafe {
-            if !self.font.is_invalid() {
-                let _ = DeleteObject(self.font.into());
-            }
-            if !self.tip_font.is_invalid() {
-                let _ = DeleteObject(self.tip_font.into());
-            }
-            if !self.header_font.is_invalid() {
-                let _ = DeleteObject(self.header_font.into());
-            }
-        }
+        self.delete_fonts();
     }
 }
 
@@ -223,8 +230,75 @@ impl Dialog {
         (v as f32 * self.scale).round() as i32
     }
 
+    fn work_rect(&self) -> RECT {
+        displays::primary().map(|m| m.work).unwrap_or(RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        })
+    }
+
+    /// Outer window size for a given physical client size.
+    fn window_frame(cw: i32, ch: i32) -> (i32, i32) {
+        let mut rc = RECT { left: 0, top: 0, right: cw.max(1), bottom: ch.max(1) };
+        unsafe {
+            let _ = AdjustWindowRectEx(&mut rc, WS_CAPTION | WS_SYSMENU, false, WS_EX_DLGMODALFRAME);
+        }
+        (rc.right - rc.left, rc.bottom - rc.top)
+    }
+
+    /// Pick layout scale from Interface size, clamped so the whole dialog (including the
+    /// action row) fits inside the monitor work area. Font size shrinks with the clamp so
+    /// text and layout stay in proportion on small screens / high DPI.
+    fn recompute_metrics(&mut self) {
+        let ui = self.host().cfg().ui_size.clone();
+        let (desired_pt, desired_scale) = ui_metrics(&ui);
+        let dpi_scale = self.dpi as f32 / 96.0;
+        let work = self.work_rect();
+        let max_w = ((work.right - work.left) - 16).max(240) as f32;
+        let max_h = ((work.bottom - work.top) - 16).max(240) as f32;
+        let cw = (CLIENT_W as f32 * dpi_scale * desired_scale).round().max(1.0) as i32;
+        let ch = (CLIENT_H as f32 * dpi_scale * desired_scale).round().max(1.0) as i32;
+        let (ww, wh) = Self::window_frame(cw, ch);
+        let frame_w = (ww - cw) as f32;
+        let frame_h = (wh - ch) as f32;
+        let fit_w = (max_w - frame_w) / (CLIENT_W as f32 * dpi_scale);
+        let fit_h = (max_h - frame_h) / (CLIENT_H as f32 * dpi_scale);
+        let ui_scale = desired_scale.min(fit_w).min(fit_h).max(0.5);
+        let ratio = if desired_scale > 0.0 {
+            (ui_scale / desired_scale).clamp(0.7, 1.0)
+        } else {
+            1.0
+        };
+        self.ui_scale = ui_scale;
+        self.scale = dpi_scale * ui_scale;
+        self.font_pt = desired_pt * ratio;
+    }
+
+    fn delete_fonts(&mut self) {
+        unsafe {
+            for f in [self.font, self.tip_font, self.header_font] {
+                if !f.is_invalid() {
+                    let _ = DeleteObject(f.into());
+                }
+            }
+        }
+        self.font = HFONT::default();
+        self.tip_font = HFONT::default();
+        self.header_font = HFONT::default();
+    }
+
+    fn create_fonts(&mut self) {
+        self.delete_fonts();
+        let dpi = self.dpi.max(96);
+        let k = self.font_pt / 14.0;
+        self.font = controls::ui_font(&theme::family(), self.font_pt, false, false, dpi);
+        self.tip_font = controls::ui_font(&theme::family(), 10.0 * k, false, true, dpi);
+        self.header_font = controls::ui_font(&theme::family(), 11.0 * k, false, false, dpi);
+    }
+
     fn place_window(&self) {
-        let style = WS_CAPTION | WS_SYSMENU;
         let mut rc = RECT {
             left: 0,
             top: 0,
@@ -232,19 +306,16 @@ impl Dialog {
             bottom: self.s(CLIENT_H),
         };
         unsafe {
-            let _ = AdjustWindowRectEx(&mut rc, style, false, WS_EX_DLGMODALFRAME);
+            let _ = AdjustWindowRectEx(&mut rc, WS_CAPTION | WS_SYSMENU, false, WS_EX_DLGMODALFRAME);
         }
         let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
-        let work = displays::primary().map(|m| m.work).unwrap_or(RECT {
-            left: 0,
-            top: 0,
-            right: 1920,
-            bottom: 1080,
-        });
-        let x = work.left + ((work.right - work.left) - w) / 2;
-        let y = work.top + ((work.bottom - work.top) - h) / 2;
+        let work = self.work_rect();
+        let max_x = (work.right - w).max(work.left);
+        let max_y = (work.bottom - h).max(work.top);
+        let x = (work.left + ((work.right - work.left) - w) / 2).clamp(work.left, max_x);
+        let y = (work.top + ((work.bottom - work.top) - h) / 2).clamp(work.top, max_y);
         unsafe {
-            let _ = MoveWindow(self.hwnd, x, y.max(work.top), w, h, false);
+            let _ = MoveWindow(self.hwnd, x, y, w, h, false);
         }
     }
 
@@ -254,6 +325,7 @@ impl Dialog {
         let h = controls::label(self.hwnd, text, self.s(x), self.s(y) + 2, self.s(w), self.s(30));
         controls::set_font(h, self.font);
         self.label_hwnds.push(h);
+        self.children.push(h);
         let _ = dim;
         h
     }
@@ -261,6 +333,7 @@ impl Dialog {
     fn edit_at(&mut self, id: i32, text: &str, x: i32, y: i32, w: i32) -> HWND {
         let h = controls::edit(self.hwnd, text, self.s(x), self.s(y), self.s(w), self.s(CTRL_H), id);
         controls::set_font(h, self.font);
+        self.children.push(h);
         h
     }
 
@@ -268,42 +341,54 @@ impl Dialog {
         let h = controls::combo(self.hwnd, self.s(x), self.s(y), self.s(w), self.s(400), id);
         controls::set_font(h, self.font);
         controls::combo_set_item_height(h, self.s(CTRL_H));
+        self.children.push(h);
         h
     }
 
     fn btn_at(&mut self, id: i32, text: &str, x: i32, y: i32, w: i32, h: i32) -> HWND {
         let b = controls::button(self.hwnd, text, self.s(x), self.s(y), self.s(w), self.s(h), id);
         controls::set_font(b, self.font);
+        self.children.push(b);
         b
     }
 
+    /// Width (in layout logical units) of a self-labelled toggle button: measured text width
+    /// plus padding, allowed to use the full card row so long Turkish labels never clip.
+    fn self_labelled_width(&self, text: &str) -> i32 {
+        let measured = controls::measure_text_at_dpi(self.font, text, self.dpi);
+        let logical = (measured as f32 / self.ui_scale.max(0.1)).ceil() as i32;
+        (logical + 28).clamp(72, CTRL_RIGHT - INNER_LEFT - 8)
+    }
+
     fn build(&mut self) {
+        // All coordinates here are logical layout units; s() scales them once at creation
+        // or paint time.
         let mut y = M;
-        let card_left = 16;
-        let card_w = CLIENT_W - 32;
+        let card_left = CARD_LEFT;
+        let card_w = CARD_W;
         let card_right = card_left + card_w;
-        let inner_left = card_left + 20;   // 20px left padding
-        let inner_top_pad = 16;            // 16px inner top padding below card border
-        let header_gap = 16;   // px between section header bottom and card top
-        let bottom_pad = 20;   // px below last row to card bottom
-        let section_gap = 20;  // px between card bottom and next section header
+        let inner_left = INNER_LEFT;
+        let inner_top_pad = 12; // inner top padding below card border
+        let header_gap = 12;    // gap between section header and card top
+        let bottom_pad = 14;    // padding below last row to card bottom
+        let section_gap = 14;   // gap between card bottom and next section header
 
         // --- Location ---
-        self.section_headers[0] = RECT { left: card_left, top: y, right: card_left + card_w, bottom: y + self.s(SECTION_H) };
-        y += self.s(SECTION_H);
-        let card_top = y + self.s(header_gap);
+        self.section_headers[0] = RECT { left: card_left, top: y, right: card_left + card_w, bottom: y + SECTION_H };
+        y += SECTION_H;
+        let card_top = y + header_gap;
         y = card_top + inner_top_pad;
         self.lbl(lang::texts().lbl_city, inner_left, y, LABEL_W, false);
         let city_x = CTRL_RIGHT - CTRL_W;
         self.edit_at(ID_CITY, "", city_x, y, CTRL_W);
         let card_bottom = y + CTRL_H + bottom_pad;
-        y = card_bottom + self.s(section_gap);
+        y = card_bottom + section_gap;
         self.section_cards[0] = RECT { left: card_left, top: card_top, right: card_right, bottom: card_bottom };
 
         // --- Widget Position ---
-        self.section_headers[1] = RECT { left: card_left, top: y, right: card_left + card_w, bottom: y + self.s(SECTION_H) };
-        y += self.s(SECTION_H);
-        let card_top = y + self.s(header_gap);
+        self.section_headers[1] = RECT { left: card_left, top: y, right: card_left + card_w, bottom: y + SECTION_H };
+        y += SECTION_H;
+        let card_top = y + header_gap;
         y = card_top + inner_top_pad;
         // Horizontal offset row
         self.lbl(lang::texts().lbl_offset_x, inner_left, y, LABEL_W, false);
@@ -315,13 +400,13 @@ impl Dialog {
         let off_y_x = CTRL_RIGHT - OFFSET_W;
         self.edit_at(ID_OFFSET_Y, "", off_y_x, y, OFFSET_W);
         let card_bottom = y + CTRL_H + bottom_pad;
-        y = card_bottom + self.s(section_gap);
+        y = card_bottom + section_gap;
         self.section_cards[1] = RECT { left: card_left, top: card_top, right: card_right, bottom: card_bottom };
 
         // --- Appearance ---
-        self.section_headers[2] = RECT { left: card_left, top: y, right: card_left + card_w, bottom: y + self.s(SECTION_H) };
-        y += self.s(SECTION_H);
-        let card_top = y + self.s(header_gap);
+        self.section_headers[2] = RECT { left: card_left, top: y, right: card_left + card_w, bottom: y + SECTION_H };
+        y += SECTION_H;
+        let card_top = y + header_gap;
         y = card_top + inner_top_pad;
         self.lbl(lang::texts().lbl_font_family, inner_left, y, LABEL_W, false);
         let font_x = CTRL_RIGHT - CTRL_W;
@@ -365,9 +450,9 @@ impl Dialog {
         let bw = 88;
         let gap = 10;
         let ui_x = CTRL_RIGHT - (3 * bw + 2 * gap);
-        self.btn_at(ID_UI_SMALL, lang::texts().small, ui_x, y, bw, 32);
-        self.btn_at(ID_UI_MEDIUM, lang::texts().medium, ui_x + bw + gap, y, bw, 32);
-        self.btn_at(ID_UI_LARGE, lang::texts().large, ui_x + 2 * (bw + gap), y, bw, 32);
+        self.btn_at(ID_UI_SMALL, lang::texts().small, ui_x, y, bw, CTRL_H);
+        self.btn_at(ID_UI_MEDIUM, lang::texts().medium, ui_x + bw + gap, y, bw, CTRL_H);
+        self.btn_at(ID_UI_LARGE, lang::texts().large, ui_x + 2 * (bw + gap), y, bw, CTRL_H);
         y += ROW_H;
         self.lbl(lang::texts().lbl_language, inner_left, y, LABEL_W, false);
         let lang = self.combo_at(ID_LANGUAGE, CTRL_RIGHT - SMALL_W, y, SMALL_W);
@@ -377,27 +462,17 @@ impl Dialog {
         controls::combo_set_dropped_width(lang, 220);
         y += ROW_H;
         // pill toggle: a single self-labelled toggle button (checkbox-style row)
-        let pill_w = (controls::measure_text_at_dpi(
-            self.font,
-            lang::texts().lbl_show_pill,
-            (96.0 * self.scale) as u32,
-        ) + 24)
-            .clamp(0, CTRL_RIGHT - 220);
+        let pill_w = self.self_labelled_width(lang::texts().lbl_show_pill);
         let pill_x = CTRL_RIGHT - pill_w;
-        self.btn_at(ID_SHOW_PILL, lang::texts().lbl_show_pill, pill_x, y, pill_w, 32);
+        self.btn_at(ID_SHOW_PILL, lang::texts().lbl_show_pill, pill_x, y, pill_w, CTRL_H);
         // Advance past the pill row so the bold toggle sits below it (no overlap).
         y += ROW_H;
         // graph text bold: same self-labelled toggle pattern, placed after the pill row.
-        let bold_w = (controls::measure_text_at_dpi(
-            self.font,
-            lang::texts().lbl_graph_bold,
-            (96.0 * self.scale) as u32,
-        ) + 24)
-            .clamp(0, CTRL_RIGHT - 220);
+        let bold_w = self.self_labelled_width(lang::texts().lbl_graph_bold);
         let bold_x = CTRL_RIGHT - bold_w;
-        self.btn_at(ID_GRAPH_BOLD, lang::texts().lbl_graph_bold, bold_x, y, bold_w, 32);
-        let card_bottom = y + 32 + bottom_pad;
-        y = card_bottom + self.s(section_gap);
+        self.btn_at(ID_GRAPH_BOLD, lang::texts().lbl_graph_bold, bold_x, y, bold_w, CTRL_H);
+        let card_bottom = y + CTRL_H + bottom_pad;
+        y = card_bottom + section_gap;
         self.section_cards[2] = RECT { left: card_left, top: card_top, right: card_right, bottom: card_bottom };
 
         // Keep the usage hint visually separate from editable settings.
@@ -406,13 +481,130 @@ impl Dialog {
             left: M,
             top: y + 2,
             right: CLIENT_W - M,
-            bottom: y + 2 + self.s(32),
+            bottom: y + 2 + 32,
         };
         y += ROW_H;
 
         // Actions share a baseline and sit flush to the lower-right edge.
-        self.btn_at(ID_CANCEL, lang::texts().cancel, CLIENT_W - M - 2 * BTN_W - 12, y - 2, BTN_W, BTN_H);
+        let cancel_x = CLIENT_W - M - 2 * BTN_W - 12;
+        self.btn_at(ID_CANCEL, lang::texts().cancel, cancel_x, y - 2, BTN_W, BTN_H);
         self.btn_at(ID_SAVE, lang::texts().save, CLIENT_W - M - BTN_W, y - 2, BTN_W, BTN_H);
+        self.tick_rect = RECT {
+            left: M,
+            top: y - 2,
+            right: cancel_x - 12,
+            bottom: y - 2 + BTN_H,
+        };
+    }
+
+    /// Rebuild all child controls after the Interface size changes so the dialog text,
+    /// spacing and window size all match the newly saved value immediately.
+    fn rebuild_for_ui_size(&mut self) {
+        self.destroy_children();
+        self.recompute_metrics();
+        self.create_fonts();
+        self.build();
+        self.place_window();
+        self.load_values();
+        unsafe {
+            let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(self.hwnd), None, true);
+        }
+    }
+
+    fn destroy_children(&mut self) {
+        for h in self.children.drain(..) {
+            if !h.is_invalid() {
+                unsafe {
+                    let _ = DestroyWindow(h);
+                }
+            }
+        }
+        self.label_hwnds.clear();
+    }
+
+    fn tick_rect_phys(&self) -> RECT {
+        RECT {
+            left: self.s(self.tick_rect.left),
+            top: self.s(self.tick_rect.top),
+            right: self.s(self.tick_rect.right),
+            bottom: self.s(self.tick_rect.bottom),
+        }
+    }
+
+    fn invalidate_tick(&self) {
+        let r = self.tick_rect_phys();
+        if r.right > r.left && r.bottom > r.top {
+            unsafe {
+                let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(self.hwnd), Some(&r as *const RECT), true);
+            }
+        }
+    }
+
+    fn clear_saved_tick(&mut self) {
+        if self.saved_tick {
+            self.saved_tick = false;
+            self.invalidate_tick();
+        }
+    }
+
+    fn show_saved_tick(&mut self) {
+        self.saved_tick = true;
+        self.invalidate_tick();
+    }
+
+    fn refresh_toggle_paints(&self) {
+        for id in [ID_SHOW_PILL, ID_GRAPH_BOLD, ID_UI_SMALL, ID_UI_MEDIUM, ID_UI_LARGE] {
+            let h = self.item(id);
+            if !h.is_invalid() {
+                unsafe {
+                    let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(h), None, true);
+                }
+            }
+        }
+    }
+
+    /// Green check mark + "Saved" label in the footer, drawn on WM_ERASEBKGND.
+    fn draw_saved_tick(&self, hdc: HDC) {
+        if !self.saved_tick {
+            return;
+        }
+        let rc = self.tick_rect_phys();
+        if rc.right <= rc.left || rc.bottom <= rc.top {
+            return;
+        }
+        let color = controls::colorref(theme::current().good);
+        let h = rc.bottom - rc.top;
+        let cw = (h as f32 * 0.40).round().max(8.0) as i32;
+        let gap = self.s(8).max(4);
+        let cy = rc.top + h / 2;
+        let x0 = rc.left + self.s(2);
+        let pts = [
+            POINT { x: x0, y: cy + h / 14 },
+            POINT { x: x0 + cw * 34 / 100, y: cy + h * 22 / 100 },
+            POINT { x: x0 + cw, y: cy - h * 20 / 100 },
+        ];
+        let pen_w = ((2.2 * self.scale).round() as i32).max(2);
+        unsafe {
+            let pen = CreatePen(PS_SOLID, pen_w, color);
+            let old_pen = SelectObject(hdc, pen.into());
+            let _ = Polyline(hdc, &pts);
+            SelectObject(hdc, old_pen);
+            let _ = DeleteObject(pen.into());
+
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, color);
+            let old_font = SelectObject(hdc, self.font.into());
+            let text = lang::texts().saved;
+            let mut wide: Vec<u16> = text.encode_utf16().collect();
+            let mut tr = RECT {
+                left: x0 + cw + gap,
+                top: rc.top,
+                right: rc.right,
+                bottom: rc.bottom,
+            };
+            DrawTextW(hdc, &mut wide, &mut tr, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOCLIP);
+            SelectObject(hdc, old_font);
+        }
     }
 
     fn load_values(&mut self) {
@@ -515,7 +707,7 @@ impl Dialog {
         cfg.offset_y = offset_y;
         cfg.font_family = font_family;
         cfg.font_size = font_size;
-        cfg.ui_size = ui_size;
+        cfg.ui_size = ui_size.clone();
         cfg.language = language;
         cfg.graph_w = graph_w;
         cfg.graph_h = graph_h;
@@ -524,11 +716,23 @@ impl Dialog {
         cfg.graph_text_scale = graph_text_scale;
         cfg.sanitize();
         let lang_changed = lang::resolve(&cfg.language) != was_lang;
+        let ui_changed = old_cfg.ui_size != ui_size;
         self.host().apply_live(&old_cfg);
         self.host().cfg().clone().save();
-        if lang_changed {
+        if ui_changed {
+            // Rebuild at the newly saved interface size so text, spacing and
+            // window size all update immediately (no reopen needed). Posted so
+            // the Save button is not destroyed while handling its own click.
+            unsafe {
+                let _ = PostMessageW(Some(self.hwnd), WM_APP_REBUILD, WPARAM(0), LPARAM(0));
+            }
+        } else if lang_changed {
             self.relabel_controls();
+            self.refresh_toggle_paints();
+        } else {
+            self.refresh_toggle_paints();
         }
+        self.show_saved_tick();
     }
 
     fn relabel_controls(&mut self) {
@@ -588,8 +792,7 @@ impl Dialog {
         if h.is_invalid() {
             return;
         }
-        let w = (controls::measure_text_at_dpi(self.font, text, (96.0 * self.scale) as u32) + 24)
-            .clamp(0, CTRL_RIGHT - 220);
+        let w = self.self_labelled_width(text);
         unsafe {
             let mut r = RECT::default();
             if GetWindowRect(h, &mut r).is_err() {
@@ -599,7 +802,7 @@ impl Dialog {
             let _ = ScreenToClient(self.hwnd, &mut pt);
             // Pin the right edge at CTRL_RIGHT: x = CTRL_RIGHT - w (preserve the current y).
             let x = CTRL_RIGHT - w;
-            let _ = MoveWindow(h, self.s(x), pt.y, self.s(w), self.s(32), true);
+            let _ = MoveWindow(h, self.s(x), pt.y, self.s(w), self.s(CTRL_H), true);
         }
     }
 
@@ -742,6 +945,8 @@ impl WindowHandler for Dialog {
                     tip_rc.bottom = self.s(tip_rc.bottom);
                     DrawTextW(hdc, &mut wide, &mut tip_rc, DT_LEFT | DT_WORDBREAK | DT_NOCLIP);
                     SelectObject(hdc, old_font);
+
+                    self.draw_saved_tick(hdc);
                 }
                 Some(LRESULT(1))
             }
@@ -818,34 +1023,37 @@ impl WindowHandler for Dialog {
                 controls::draw_button(dis, &text, self.font, kind, false, is_primary, is_selected);
                 Some(LRESULT(1))
             }
+            WM_APP_REBUILD => {
+                self.rebuild_for_ui_size();
+                self.show_saved_tick();
+                Some(LRESULT(0))
+            }
             WM_COMMAND => {
                 let id = (wparam.0 & 0xFFFF) as i32;
+                let code = ((wparam.0 >> 16) & 0xFFFF) as u32;
+                // Any edit/selection invalidates the "Saved" indicator. Only BN_CLICKED (0)
+                // button notifications may change dialog state; focus/edit notifications are
+                // ignored so they cannot flip a toggle.
+                if id != ID_SAVE {
+                    self.clear_saved_tick();
+                }
+                if code != 0 {
+                    return Some(LRESULT(0));
+                }
                 match id {
                     ID_SAVE => self.save(),
                     ID_CANCEL => self.finish(SettingsResult::Cancel),
                     ID_UI_SMALL => {
                         self.ui_size_sel = 0;
-                        for i in [ID_UI_SMALL, ID_UI_MEDIUM, ID_UI_LARGE] {
-                            unsafe {
-                                let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(self.item(i)), None, false);
-                            }
-                        }
+                        self.refresh_toggle_paints();
                     }
                     ID_UI_MEDIUM => {
                         self.ui_size_sel = 1;
-                        for i in [ID_UI_SMALL, ID_UI_MEDIUM, ID_UI_LARGE] {
-                            unsafe {
-                                let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(self.item(i)), None, false);
-                            }
-                        }
+                        self.refresh_toggle_paints();
                     }
                     ID_UI_LARGE => {
                         self.ui_size_sel = 2;
-                        for i in [ID_UI_SMALL, ID_UI_MEDIUM, ID_UI_LARGE] {
-                            unsafe {
-                                let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(self.item(i)), None, false);
-                            }
-                        }
+                        self.refresh_toggle_paints();
                     }
                     ID_SHOW_PILL => {
                         self.show_pill_sel = !self.show_pill_sel;

@@ -17,7 +17,7 @@ use windows::Win32::Graphics::GdiPlus::PointF;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, GetCursorPos, IsWindow, LoadCursorW, PostMessageW,
+    DestroyWindow, GetCursorPos, IsWindow, LoadCursorW, MoveWindow, PostMessageW,
     SendMessageW, SetCursor, SetForegroundWindow, SetLayeredWindowAttributes, ShowWindow,
     HTBOTTOMRIGHT, HTCLIENT, IDC_ARROW, IDC_HAND, IDC_SIZENWSE, LWA_ALPHA, MINMAXINFO, SW_SHOW,
     WM_CLOSE, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN,
@@ -185,6 +185,7 @@ pub struct Forecast {
     font_precip: Font,
     font_emoji: Font,
     fmt: StringFormat,
+    bold: bool,
     text_scale: f32,
     dpi: f32,
     buffer: Option<Bitmap>,
@@ -232,6 +233,7 @@ impl Forecast {
             font_precip: Font::new_pt("Segoe UI", 7.0 * text_scale, font_style),
             font_emoji: Font::new("Segoe UI Emoji", 15.0 * text_scale, font_style),
             fmt: StringFormat::new(gdip::ALIGN_NEAR, gdip::ALIGN_NEAR),
+            bold,
             text_scale,
             dpi: 96.0,
             buffer: None,
@@ -303,6 +305,38 @@ impl Forecast {
     /// The window can die under us only via DestroyWindow from the app's cleanup path.
     pub fn alive(&self) -> bool {
         !self.hwnd.is_invalid() && unsafe { IsWindow(Some(self.hwnd)) }.as_bool()
+    }
+
+    /// Live-apply graph size and text appearance from Settings Save while the popup is open.
+    pub fn apply_config(&mut self, bold: bool, text_scale: f32, w: i32, h: i32) {
+        if !self.alive() {
+            return;
+        }
+        let fonts_changed =
+            self.bold != bold || (self.text_scale - text_scale).abs() > f32::EPSILON;
+        if fonts_changed {
+            let style = if bold { gdip::STYLE_BOLD } else { gdip::STYLE_REGULAR };
+            self.font_header = Font::new_pt("Segoe UI", 8.5 * text_scale, gdip::STYLE_BOLD);
+            self.font_label = Font::new_pt("Segoe UI", 7.5 * text_scale, style);
+            self.font_status = Font::new_pt("Segoe UI", 9.0 * text_scale, style);
+            self.font_temps = Font::new_pt("Segoe UI", 9.0 * text_scale, style);
+            self.font_precip = Font::new_pt("Segoe UI", 7.0 * text_scale, style);
+            self.font_emoji = Font::new("Segoe UI Emoji", 15.0 * text_scale, style);
+            self.bold = bold;
+            self.text_scale = text_scale;
+        }
+        let w = w.max(MIN_W);
+        let h = h.max(MIN_H);
+        let r = self.client_rect();
+        let (cur_w, cur_h) = (r.right - r.left, r.bottom - r.top);
+        if cur_w != w || cur_h != h {
+            let (x, y) = self.place_above_owner(w, h);
+            unsafe {
+                let _ = MoveWindow(self.hwnd, x, y, w, h, true);
+            }
+        }
+        self.render_frame();
+        self.invalidate();
     }
 
     pub fn set_forecast(&mut self, payload: ForecastPayload) {

@@ -585,6 +585,17 @@ impl SettingsHost for App {
         if old_cfg.city != self.cfg.city {
             self.fetch_weather(true);
         }
+        if let Some(f) = &mut self.forecast {
+            if f.alive() {
+                let (gw, gh) = self.cfg.graph_size();
+                f.apply_config(
+                    self.cfg.graph_text_bold,
+                    self.cfg.graph_text_scale,
+                    gw,
+                    gh,
+                );
+            }
+        }
     }
 }
 

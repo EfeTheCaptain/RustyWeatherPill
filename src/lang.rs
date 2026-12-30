@@ -44,6 +44,7 @@ pub struct Texts {
     pub large: &'static str,
     pub cancel: &'static str,
     pub save: &'static str,
+    pub saved: &'static str,
     pub tip: &'static str,
     pub city_required: &'static str,
     pub wd_unknown: &'static str,
@@ -111,6 +112,7 @@ pub const EN: Texts = Texts {
     large: "Large",
     cancel: "Cancel",
     save: "Save changes",
+    saved: "Saved",
     tip: "Tip: Drag the pill to reposition it. Left-click opens the forecast.",
     city_required: "City is required.",
     wd_unknown: "Unknown",
@@ -178,6 +180,7 @@ pub const TR: Texts = Texts {
     large: "Büyük",
     cancel: "İptal",
     save: "Kaydet",
+    saved: "Kaydedildi",
     tip: "İpucu: Pili sürükleyerek taşıyın. Sol tık tahmini açar.",
     city_required: "Şehir gerekli.",
     wd_unknown: "Bilinmiyor",
@@ -410,6 +413,8 @@ mod tests {
 
     #[test]
     fn new_fields_non_empty_in_both_en_and_tr() {
+        assert!(!EN.saved.is_empty());
+        assert!(!TR.saved.is_empty());
         assert!(!EN.lbl_graph_text_size.is_empty());
         assert!(!EN.lbl_start_windows.is_empty());
         assert!(!TR.lbl_start_windows.is_empty());
