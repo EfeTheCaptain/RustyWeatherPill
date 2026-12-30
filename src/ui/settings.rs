@@ -599,7 +599,7 @@ impl Dialog {
             let _ = ScreenToClient(self.hwnd, &mut pt);
             // Pin the right edge at CTRL_RIGHT: x = CTRL_RIGHT - w (preserve the current y).
             let x = CTRL_RIGHT - w;
-            let _ = MoveWindow(h, x, pt.y, self.s(w), self.s(32), true);
+            let _ = MoveWindow(h, self.s(x), pt.y, self.s(w), self.s(32), true);
         }
     }
 

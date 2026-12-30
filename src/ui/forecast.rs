@@ -112,7 +112,7 @@ fn weekday_label(t: &lang::Texts, weekday: u32) -> &'static str {
 const PRECIP_BAND_HEIGHT: i32 = 30;
 const LABEL_HEIGHT: i32 = 16;
 const GRIP_SIZE_PX: i32 = 26;
-const DAILY_BTN_W: i32 = 72;
+const DAILY_BTN_W: i32 = 84; // widened: widest switch-button label ("24 hours" @ 1.75) ≈75.1px + 8px padding
 const DAILY_BTN_H: i32 = 20;
 const MIN_W: i32 = 320;
 const MIN_H: i32 = 190;
@@ -161,6 +161,7 @@ pub struct Forecast {
     font_header: Font,
     font_label: Font,
     font_status: Font,
+    font_temps: Font,
     font_precip: Font,
     fmt: StringFormat,
     text_scale: f32,
@@ -206,6 +207,7 @@ impl Forecast {
             font_header: Font::new_pt("Segoe UI", 8.5 * text_scale, gdip::STYLE_BOLD),
             font_label: Font::new_pt("Segoe UI", 7.5 * text_scale, font_style),
             font_status: Font::new_pt("Segoe UI", 9.0 * text_scale, font_style),
+            font_temps: Font::new_pt("Segoe UI", 8.0 * text_scale, font_style),
             font_precip: Font::new_pt("Segoe UI", 7.0 * text_scale, font_style),
             fmt: StringFormat::new(gdip::ALIGN_NEAR, gdip::ALIGN_NEAR),
             text_scale,
@@ -496,11 +498,16 @@ impl Forecast {
                 let desc = lang::weather_description(d.code);
                 g.draw_string(desc, &self.font_label, &text_brush, gdip::rectf(block_x, ys + line_h, block_w, line_h), &cf);
             }
-            // 3. temps — font_status (larger), white.
+            // 3. temps — two stacked centered lines (max / min) in the same slot,
+            //    font_temps (8pt base) so the two lines pack into the slot height
+            //    (slot = line_h; each half-line gets line_h / 2).
             let temps_k = if show_desc { 2 } else { 1 };
             let temps_y = ys + temps_k as f32 * line_h;
-            let temps = format!("{:.0}° / {:.0}°", d.t_min, d.t_max);
-            g.draw_string(&temps, &self.font_status, &text_brush, gdip::rectf(block_x, temps_y, block_w, line_h), &cf);
+            let half_line = line_h / 2.0;
+            let max_line = format!("{:.0}°", d.t_max);
+            let min_line = format!("{:.0}°", d.t_min);
+            g.draw_string(&max_line, &self.font_temps, &text_brush, gdip::rectf(block_x, temps_y, block_w, half_line), &cf);
+            g.draw_string(&min_line, &self.font_temps, &text_brush, gdip::rectf(block_x, temps_y + half_line, block_w, half_line), &cf);
             // 4. precip % via precip_color.
             let precip_k = if show_desc { 3 } else { 2 };
             let precip_y = ys + precip_k as f32 * line_h;
@@ -937,4 +944,42 @@ fn two_payload_sequence_sets_lists() {
     store_payload(&mut hours, &mut days, ForecastPayload { hours: h.clone(), days: d.clone() });
     assert_eq!(hours.len(), 1);
     assert_eq!(days.len(), 1);
+}
+
+#[test]
+fn switch_button_label_width_report() {
+    // Switch-button labels at the largest text scale (text_scale 1.75, font_label base 7.5pt).
+    // EN "24 hours" / TR "24 saat" (and the 7-day labels) must fit DAILY_BTN_W;
+    // DAILY_BTN_W was widened to the widest string + 8px padding.
+    assert_eq!(lang::EN.btn_24h, "24 hours");
+    assert_eq!(lang::TR.btn_24h, "24 saat");
+    let bmp = Bitmap::new(1, 1);
+    let g = Graphics::from_bitmap(&bmp);
+    let s = 1.75f32;
+    let label_font = Font::new_pt("Segoe UI", 7.5 * s, gdip::STYLE_REGULAR);
+    let labels = [lang::EN.btn_24h, lang::TR.btn_24h, lang::EN.btn_7day, lang::TR.btn_7day];
+    for t in labels {
+        let (w, _) = g.measure_string(t, &label_font);
+        println!("switch button label width: {t} -> {w:.1}px");
+        assert!(w <= DAILY_BTN_W as f32, "switch button label {t} wider than DAILY_BTN_W={} at scale {s}: {w}", DAILY_BTN_W);
+    }
+}
+
+#[test]
+fn week_temps_block_overflow() {
+    // Worst-case two-line stacked temps after the fix: line 1 "25°", line 2 "-10°"
+    // (font 8pt base — two-line temps font — × 1.35 default scale) vs the week island
+    // block width (island w minus the 4px-each-side block insets used by draw_week).
+    let bmp = Bitmap::new(1, 1);
+    let g = Graphics::from_bitmap(&bmp);
+    let temps_font = Font::new_pt("Segoe UI", 8.0 * 1.35, gdip::STYLE_REGULAR);
+    let (max_w, _) = g.measure_string("25°", &temps_font);
+    let (min_w, _) = g.measure_string("-10°", &temps_font);
+    let (wi, _) = week_island_x_w(480, 0);
+    let block_w = wi - 8.0; // block insets used by draw_week: 4px each side
+    println!("temps lines: max {max_w:.1}px; min {min_w:.1}px; island w: {wi:.2}px; block w: {block_w:.2}px");
+    // The two stacked lines must fit the block (SPEC §3.3); the no-wrap ellipsis
+    // format (cf) remains the fallback for extreme scales / narrow islands.
+    assert!(max_w <= block_w, "max temp line {max_w:.1}px exceeds block width {block_w:.2}px");
+    assert!(min_w <= block_w, "min temp line {min_w:.1}px exceeds block width {block_w:.2}px");
 }
