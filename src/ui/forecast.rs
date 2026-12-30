@@ -34,7 +34,11 @@ pub const WM_FORECAST_RESULT: u32 = WM_APP + 12;
 /// Week view row area top (below the header + separator).
 const WEEK_TOP: i32 = 32;
 
-/// The payload posted by the worker: hourly and daily lists, delivered in one message.
+/// The payload posted by the worker: hourly and daily lists. Posted TWICE (see
+/// `Forecast::new`): payload #1 carries the hours (daily empty) as soon as the hourly
+/// fetch returns (only if the hourly fetch produced hours); payload #2 carries the
+/// hours (as fetched) plus the days after the daily fetch. The 12-hour graph
+/// therefore appears without waiting on the daily fetch.
 pub struct ForecastPayload {
     pub hours: Vec<HourlyEntry>,
     pub days: Vec<DailyEntry>,
@@ -143,6 +147,15 @@ pub struct Forecast {
     measure_bmp: Bitmap,
 }
 
+/// Store a payload's lists into the forecast data. The worker posts two payloads
+/// (the first with the hours and empty days, the second with the hours again plus
+/// the days); each payload stores the lists it carries. The first payload is only
+/// posted when the hourly fetch produced hours.
+fn store_payload(hours: &mut Vec<HourlyEntry>, days: &mut Vec<DailyEntry>, payload: ForecastPayload) {
+    *hours = payload.hours;
+    *days = payload.days;
+}
+
 impl Forecast {
     pub fn new(
         app_hwnd: HWND,
@@ -202,11 +215,29 @@ impl Forecast {
         }
         boxx.render_frame();
 
-        // Deferred fetch, WeatherService.GetHourlyAsync shaped onto a worker thread; hourly then daily.
+        // Deferred fetch, WeatherService.GetHourlyAsync shaped onto a worker thread; hourly first.
+        // Payload #1 (hours, days empty) is posted as soon as the hourly fetch returns;
+        // then daily is fetched and payload #2 (hours, days) is posted.
+        // Hourly failure (empty hours): no payload #1 is posted (no no_forecast flash);
+        // daily is still fetched, so a days-only payload #2 can reach Week.
         let target = app_hwnd.0 as isize;
         let city = boxx.city.clone();
         std::thread::spawn(move || {
             let hours = client.get_hourly(&city);
+            if !hours.is_empty() {
+                let payload = Box::new(ForecastPayload {
+                    hours: hours.clone(),
+                    days: Vec::new(),
+                });
+                unsafe {
+                    let _ = PostMessageW(
+                        Some(HWND(target as *mut _)),
+                        WM_FORECAST_RESULT,
+                        WPARAM(0),
+                        LPARAM(Box::into_raw(payload) as isize),
+                    );
+                }
+            }
             let days = client.get_daily(&city);
             let payload = Box::new(ForecastPayload { hours, days });
             unsafe {
@@ -227,8 +258,7 @@ impl Forecast {
     }
 
     pub fn set_forecast(&mut self, payload: ForecastPayload) {
-        self.hours = payload.hours;
-        self.days = payload.days;
+        store_payload(&mut self.hours, &mut self.days, payload);
         if self.hours.is_empty() && self.days.is_empty() {
             self.status = lang::texts().no_forecast.into();
         }
@@ -787,4 +817,18 @@ fn week_row_h_fits_window() {
     assert_eq!(week_row_h(190), 22);
     assert_eq!(week_row_h(240), 29);
     assert_eq!(week_row_h(100), 16);
+}
+
+#[test]
+fn two_payload_sequence_sets_lists() {
+    // Payload #1: hours only; payload #2: hours again + days.
+    let h = vec![HourlyEntry { rd: 0, hour: 0, minute: 0, temp_c: 1.0, precip_pct: 0 }];
+    let d = vec![DailyEntry { rd: 0, code: 0, t_max: 1.0, t_min: 0.0, precip_pct: 0 }];
+    let (mut hours, mut days): (Vec<HourlyEntry>, Vec<DailyEntry>) = (Vec::new(), Vec::new());
+    store_payload(&mut hours, &mut days, ForecastPayload { hours: h.clone(), days: Vec::new() });
+    assert_eq!(hours.len(), 1);
+    assert!(days.is_empty());
+    store_payload(&mut hours, &mut days, ForecastPayload { hours: h.clone(), days: d.clone() });
+    assert_eq!(hours.len(), 1);
+    assert_eq!(days.len(), 1);
 }
