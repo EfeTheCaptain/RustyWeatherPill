@@ -10,6 +10,10 @@ use crate::ui::icon::{TrayIcon, WM_TRAY};
 use crate::ui::settings::{self, SettingsHost};
 use crate::ui::theme;
 use crate::ui::weather_icons::{self, WeatherIcon};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_SZ, REG_VALUE_TYPE,
+};
 use crate::ui::widget::{Widget, WM_WIDGET_CLICK, WM_WIDGET_FULLSCREEN, WM_WIDGET_MENU, WM_WIDGET_MOVED};
 use crate::ui::window::{self, WindowHandler};
 use crate::weather::{Client, WeatherInfo};
@@ -42,6 +46,96 @@ fn fetch_is_stuck(elapsed: std::time::Duration) -> bool {
     elapsed.as_millis() >= FETCH_STUCK_MS
 }
 
+fn autostart_enabled() -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false; };
+    let path = exe.to_string_lossy().to_string();
+    let mut key = HKEY::default();
+    let res = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
+            None,
+            KEY_READ,
+            &mut key,
+        )
+    };
+    if !res.is_ok() {
+        return false;
+    }
+    let mut len: u32 = 0;
+    let ok = unsafe {
+        RegQueryValueExW(key, w!("RustyWeatherPill"), None, None, None, Some(&mut len))
+    }
+    .is_ok();
+    if !ok {
+        unsafe { let _ = RegCloseKey(key); }
+        return false;
+    }
+    let mut buf = vec![0u8; len as usize];
+    let mut ty = REG_VALUE_TYPE::default();
+    let ok2 = unsafe {
+        RegQueryValueExW(
+            key,
+            w!("RustyWeatherPill"),
+            None,
+            Some(&mut ty),
+            Some(buf.as_mut_ptr()),
+            Some(&mut len),
+        )
+    }
+    .is_ok();
+    if !ok2 || ty != REG_SZ {
+        unsafe { let _ = RegCloseKey(key); }
+        return false;
+    }
+    let units: Vec<u16> = unsafe {
+        std::slice::from_raw_parts(buf.as_ptr() as *const u16, len as usize / 2).to_vec()
+    };
+    let n = units.iter().position(|&u| u == 0).unwrap_or(units.len());
+    let value = String::from_utf16_lossy(&units[..n]).to_string();
+    if !value.eq_ignore_ascii_case(&path) {
+        unsafe { let _ = RegCloseKey(key); }
+        return false;
+    }
+    unsafe { let _ = RegCloseKey(key); }
+    true
+}
+
+fn set_autostart(on: bool) {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let path = exe.to_string_lossy().to_string();
+    let mut key = HKEY::default();
+    let open_res = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
+            None,
+            KEY_SET_VALUE,
+            &mut key,
+        )
+    };
+    if !open_res.is_ok() {
+        return;
+    }
+    if on {
+        let value_w = w!("RustyWeatherPill");
+        let data = window::utf16z(&path);
+        let mut bytes: Vec<u8> = Vec::with_capacity(data.len() * 2);
+        for u in data {
+            bytes.extend_from_slice(&u.to_le_bytes());
+        }
+        let set_res = unsafe { RegSetValueExW(key, value_w, None, REG_SZ, Some(&bytes)) };
+        if !set_res.is_ok() {
+            unsafe { let _ = RegCloseKey(key); }
+            return;
+        }
+    } else {
+        let del_res = unsafe { RegDeleteValueW(key, w!("RustyWeatherPill")) };
+        let _ = del_res;
+    }
+    unsafe { let _ = RegCloseKey(key); }
+}
+
 /// Weather fetch result; lparam = Box<WeatherInfo> raw.
 const WM_WEATHER_RESULT: u32 = WM_APP + 5;
 
@@ -50,6 +144,7 @@ const CMD_SETTINGS: usize = 1002;
 const CMD_EXIT: usize = 1003;
 const CMD_CLEAR_CACHE: usize = 1004;
 const CMD_TOGGLE_PILL: usize = 1005;
+const CMD_TOGGLE_STARTUP: usize = 1006;
 
 pub struct App {
     pub cfg: Settings,
@@ -331,6 +426,9 @@ impl App {
             let show = self.cfg.show_pill;
             let pill_flag = if show { MF_CHECKED } else { MF_STRING };
             add(MF_STRING | pill_flag, CMD_TOGGLE_PILL, lang::texts().lbl_show_pill);
+            let startup = autostart_enabled();
+            let start_flag = if startup { MF_CHECKED } else { MF_STRING };
+            add(MF_STRING | start_flag, CMD_TOGGLE_STARTUP, lang::texts().lbl_start_windows);
             add(MF_STRING, CMD_SETTINGS, lang::texts().menu_settings);
             add(MF_STRING, CMD_EXIT, lang::texts().menu_exit);
 
@@ -395,6 +493,10 @@ impl App {
                 self.cfg.sanitize();
                 self.cfg.save();
                 self.build_widget();
+            }
+            CMD_TOGGLE_STARTUP => {
+                let on = !autostart_enabled();
+                set_autostart(on);
             }
             _ => {}
         }

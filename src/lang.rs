@@ -35,6 +35,7 @@ pub struct Texts {
     pub lbl_ui_size: &'static str,
     pub lbl_language: &'static str,
     pub lbl_show_pill: &'static str,
+    pub lbl_start_windows: &'static str,
     pub combo_auto: &'static str,
     pub combo_english: &'static str,
     pub combo_turkish: &'static str,
@@ -101,6 +102,7 @@ pub const EN: Texts = Texts {
     lbl_ui_size: "Interface size",
     lbl_language: "Language",
     lbl_show_pill: "Show pill in taskbar",
+    lbl_start_windows: "Start with Windows",
     combo_auto: "Auto",
     combo_english: "English",
     combo_turkish: "Turkish",
@@ -167,6 +169,7 @@ pub const TR: Texts = Texts {
     lbl_ui_size: "Arayüz boyutu",
     lbl_language: "Dil",
     lbl_show_pill: "Görev çubuğunda pili göster",
+    lbl_start_windows: "Windows ile başlat",
     combo_auto: "Otomatik",
     combo_english: "İngilizce",
     combo_turkish: "Türkçe",
@@ -363,6 +366,7 @@ mod tests {
         assert!(!TR.lbl_graph_text_size.is_empty());
         assert!(!TR.lbl_ui_size.is_empty());
         assert!(!TR.lbl_language.is_empty());
+        assert!(!TR.lbl_start_windows.is_empty());
         assert!(!TR.combo_auto.is_empty());
         assert!(!TR.combo_english.is_empty());
         assert!(!TR.combo_turkish.is_empty());
@@ -407,6 +411,8 @@ mod tests {
     #[test]
     fn new_fields_non_empty_in_both_en_and_tr() {
         assert!(!EN.lbl_graph_text_size.is_empty());
+        assert!(!EN.lbl_start_windows.is_empty());
+        assert!(!TR.lbl_start_windows.is_empty());
         assert!(!EN.lbl_graph_bold.is_empty());
         assert!(!EN.btn_7day.is_empty());
         assert!(!EN.btn_24h.is_empty());
