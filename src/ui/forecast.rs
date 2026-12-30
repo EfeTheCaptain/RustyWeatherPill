@@ -129,6 +129,32 @@ fn weekday_label(t: &lang::Texts, weekday: u32) -> &'static str {
 /// Base point size of the week-view temps font (bumped 8.0 -> 9.0).
 const TEMPS_BASE: f32 = 9.0;
 
+/// Vertical layout of the graph's bottom band (precipitation row + hour labels).
+/// The original fixed 16px label strip fits the default font; grow the reserved
+/// space upward with the measured hour-label height so larger graph text sizes
+/// never clip the hour labels at the bottom edge.
+struct GraphBottomGeometry {
+    plot_bottom: f32,
+    pct_y: f32,
+    baseline: f32,
+    hour_y: f32,
+}
+
+fn graph_bottom_geometry(ch: f32, label_h: f32) -> GraphBottomGeometry {
+    const HOUR_BOTTOM_MARGIN: f32 = 2.0;
+    let old_hour_top = ch - (LABEL_HEIGHT as f32 - 1.0);
+    let hour_y = ch - label_h - HOUR_BOTTOM_MARGIN;
+    let shift = (old_hour_top - hour_y).max(0.0);
+    let precip_top = ch - shift - LABEL_HEIGHT as f32 - PRECIP_BAND_HEIGHT as f32;
+    let plot_bottom = precip_top - 8.0;
+    GraphBottomGeometry {
+        plot_bottom,
+        pct_y: plot_bottom + 3.0,
+        baseline: precip_top + PRECIP_BAND_HEIGHT as f32 - 4.0,
+        hour_y,
+    }
+}
+
 const PRECIP_BAND_HEIGHT: i32 = 30;
 const LABEL_HEIGHT: i32 = 16;
 const GRIP_SIZE_PX: i32 = 26;
@@ -612,12 +638,13 @@ impl Forecast {
         let pad_left = 34.0 * self.text_scale;
         let pad_right = 14.0;
 
-        let precip_top = ch - LABEL_HEIGHT as f32 - PRECIP_BAND_HEIGHT as f32;
+        let measure = Graphics::from_bitmap(&self.measure_bmp);
+        let (_, label_h) = measure.measure_string("00:00", &self.font_label);
+        let bottom = graph_bottom_geometry(ch, label_h);
         let plot_top = 22.0;
-        let plot_bottom = precip_top - 8.0;
+        let plot_bottom = bottom.plot_bottom;
         let (plot_l, plot_t, plot_w, plot_h) = (pad_left, plot_top, cw - pad_left - pad_right, plot_bottom - plot_top);
 
-        let measure = Graphics::from_bitmap(&self.measure_bmp);
         let n = self.hours.len();
         let mut xs = vec![0.0f32; n];
         let spacing = plot_w / ((n.saturating_sub(1)).max(1) as f32);
@@ -646,11 +673,14 @@ impl Forecast {
 
         // header
         let header_brush = SolidBrush::new(LABEL_COLOR);
-        let header = format!("{} — {} - {}", self.weather_desc, lang::texts().next_24_hours, self.city);
+        let header = format!("{} — {} — {}", self.weather_desc, lang::texts().next_24_hours, self.city);
         let header_fmt = StringFormat::new(gdip::ALIGN_NEAR, gdip::ALIGN_CENTER);
-        g.draw_string(&header, &self.font_header, &header_brush, gdip::rectf(plot_l, 5.0, plot_w - DAILY_BTN_W as f32 - 10.0, 20.0), &header_fmt);
         let (uw, uh) = measure.measure_string("°C", &self.font_label);
-        g.draw_string("°C", &self.font_label, &header_brush, gdip::rectf(cw - DAILY_BTN_W as f32 - 10.0 - uw, 6.0, uw + 2.0, uh), &self.fmt);
+        // Keep a clear gap between the unit label, the header and the view switch.
+        let unit_x = cw - DAILY_BTN_W as f32 - 8.0 - 10.0 - uw;
+        let header_w = (unit_x - 8.0 - plot_l).max(0.0);
+        g.draw_string(&header, &self.font_header, &header_brush, gdip::rectf(plot_l, 5.0, header_w, 20.0), &header_fmt);
+        g.draw_string("°C", &self.font_label, &header_brush, gdip::rectf(unit_x, 6.0, uw + 2.0, uh), &self.fmt);
 
         // 7-day view switch button (top-right; drawn iff switch_enabled)
         self.draw_switch_button(g);
@@ -717,7 +747,7 @@ impl Forecast {
         g.draw_line(&axis_pen, plot_l, plot_bottom, plot_l + plot_w, plot_bottom);
 
         // precipitation band
-        let baseline = precip_top + PRECIP_BAND_HEIGHT as f32 - 4.0;
+        let baseline = bottom.baseline;
         let mut bar_max_h = (plot_bottom + 14.0) - baseline;
         if bar_max_h < 4.0 {
             bar_max_h = 4.0;
@@ -735,7 +765,7 @@ impl Forecast {
             if i % step == 0 {
                 let text = format!("{}%", pct);
                 let (tw, th) = measure.measure_string(&text, &self.font_precip);
-                g.draw_string(&text, &self.font_precip, &pct_brush, gdip::rectf(xs[i] - tw / 2.0, plot_bottom + 3.0, tw + 2.0, th), &self.fmt);
+                g.draw_string(&text, &self.font_precip, &pct_brush, gdip::rectf(xs[i] - tw / 2.0, bottom.pct_y, tw + 2.0, th), &self.fmt);
             }
         }
 
@@ -746,7 +776,7 @@ impl Forecast {
             }
             let text = e.label();
             let (tw, th) = measure.measure_string(&text, &self.font_label);
-            g.draw_string(&text, &self.font_label, &label_brush, gdip::rectf(xs[i] - tw / 2.0, ch - LABEL_HEIGHT as f32 + 1.0, tw + 2.0, th), &self.fmt);
+            g.draw_string(&text, &self.font_label, &label_brush, gdip::rectf(xs[i] - tw / 2.0, bottom.hour_y, tw + 2.0, th), &self.fmt);
         }
     }
 }
@@ -866,7 +896,7 @@ fn worst_case_header_length_report() {
     // Longest TR weather description (wd_thunder_hail after Edit 3).
     let longest = "Dolu yağışlı gök gürültülü fırtına";
     // Build the header exactly as draw_graph does.
-    let header = format!("{} — {} - {}", longest, lang::texts().next_24_hours, "İstanbul");
+    let header = format!("{} — {} — {}", longest, lang::texts().next_24_hours, "İstanbul");
     // Char count (UTF-16 code units via encode_utf16, same as measure_string path).
     let u16_len = longest.encode_utf16().count();
     let header_u16_len = header.encode_utf16().count();
@@ -875,6 +905,42 @@ fn worst_case_header_length_report() {
     // The test passes here; the pixel-width assertion is a MANUAL step recorded in docs/LOG.md.
 
     assert!(header_u16_len <= u16_len + 40, "header longer than expected; review manually");
+}
+
+#[test]
+fn graph_bottom_labels_fit_all_text_scales() {
+    // Hour labels and precipitation percentages must stay inside the popup at
+    // every graph text size; the bottom band grows upward from the measured font height.
+    let bmp = Bitmap::new(1, 1);
+    let g = Graphics::from_bitmap(&bmp);
+    for s in crate::config::GRAPH_TEXT_SCALES {
+        for bold in [false, true] {
+            let style = if bold { gdip::STYLE_BOLD } else { gdip::STYLE_REGULAR };
+            let label_font = Font::new_pt("Segoe UI", 7.5 * s, style);
+            let pct_font = Font::new_pt("Segoe UI", 7.0 * s, style);
+            for h in [190.0f32, 420.0, 600.0] {
+                let (_, label_h) = g.measure_string("00:00", &label_font);
+                let (_, pct_h) = g.measure_string("100%", &pct_font);
+                let geo = graph_bottom_geometry(h, label_h);
+                assert!(
+                    geo.hour_y + label_h <= h - 1.5,
+                    "hour labels clipped at scale={s} bold={bold} h={h}"
+                );
+                assert!(
+                    geo.hour_y >= geo.baseline + 3.0,
+                    "hour labels overlap precipitation baseline at scale={s} bold={bold} h={h}"
+                );
+                assert!(
+                    geo.pct_y + pct_h <= geo.baseline,
+                    "precip labels overlap baseline at scale={s} bold={bold} h={h}"
+                );
+                assert!(
+                    geo.plot_bottom > 42.0,
+                    "plot collapsed at scale={s} bold={bold} h={h}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
