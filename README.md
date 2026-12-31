@@ -26,9 +26,15 @@ Built from scratch using the `windows` crate (Win32 API FFI) and GDI+ for high-p
 </p>
 
 <p align="center">
-  <img width="854" height="477" alt="Forecast Popup" src="https://github.com/user-attachments/assets/088e0da1-3843-4947-8049-52c6a80faea4" />
+  <img width="837" height="418" alt="Forecast Popup - 24-hour graph" src="screenshots/forecast-graph.png" />
   <br>
-  <em>UI and graph — toggled by clicking the widget pill</em>
+  <em>24-hour graph — toggled by clicking the widget pill</em>
+</p>
+
+<p align="center">
+  <img width="838" height="418" alt="Forecast Popup - 7-day forecast" src="screenshots/forecast-7day.png" />
+  <br>
+  <em>7-day forecast — switch views inside the popup</em>
 </p>
 
 ---
